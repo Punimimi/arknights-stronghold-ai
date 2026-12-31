@@ -480,6 +480,69 @@ def read_free_refresh(r: PendingReceipt, *, owner, actor, context, trace) -> tup
     return None
 
 
+def _closure_refresh_round(vis, context, img):
+    """只读回合文字和紧邻的数字牌，裁掉右侧耐久与中间倒计时。"""
+    import cv2
+    from .geometry import PixelRect
+
+    vx, vy, vw, vh = vis.geo.resolve_viewport(img.shape[1], img.shape[0])
+    patch = img[vy + round(10*vh/540):vy + round(35*vh/540),
+                vx + round(324*vw/960):vx + round(403*vw/960)]
+    if not patch.size:
+        return None
+    zoom = cv2.resize(patch, (316, 100), interpolation=cv2.INTER_CUBIC)
+    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 316, 100)), key=lambda b: b.x)
+    if len(boxes) != 2:
+        return None
+    label, digit = boxes
+    value = digit.text.strip()
+    if (label.text.strip() == "回合" and value in {str(i) for i in range(1, 15)}
+            and min(label.score, digit.score) >= .95 and 100 <= label.cx <= 175
+            and 210 <= digit.cx <= 270 and abs(label.cy - digit.cy) <= 12
+            and -5 <= digit.x - label.x - label.w <= 42):
+        return int(value)
+    return None
+
+
+def _closure_refresh_sold(vis, img, k, st, r):
+    """指针可能停在刚买过的格底。只接受与另一已售格同图案的空位。"""
+    import cv2
+
+    if st.level not in (4, 5, 6) or not st.sold_shop_slots or st.shop_layout_conflict:
+        return
+    offers = {i for i, card in r.shop.items() if not card.get("bought") and card.get("name")}
+    sold = set(st.sold_shop_slots)
+    missing = set(range(6)) - sold - offers
+    if len(missing) != 1 or offers != set(st.shop_cards) or offers & sold:
+        return
+    slot = missing.pop()
+    if set(st.uncertain_shop_slots) - {slot}:
+        return
+
+    def tile(index):
+        h, w = img.shape[:2]
+        rect = vis.geo.shop_card_rect(index, w, h, k, theme="closure")
+        crop = vis._crop_rect(img, rect)
+        if crop.size and crop.shape[:2] == (rect.h, rect.w):
+            return cv2.resize(crop, (116, 144), interpolation=cv2.INTER_AREA)
+        return None
+
+    candidate = tile(slot)
+    if candidate is None:
+        return
+    head = cv2.inRange(candidate[16:39, 10:106], (36, 10, 6), (81, 53, 49))
+    badge = cv2.inRange(candidate[42:66, 33:83], (82, 20, 8), (200, 105, 85))
+    if ((head > 0).mean() < .95 or (badge > 0).mean() < .25
+            or (candidate[93:115, 10:106].max(axis=2) <= 36).mean() < .97):
+        return
+    for i in sold:
+        other = tile(i)
+        if other is not None and cv2.absdiff(candidate[16:114, 10:106], other[16:114, 10:106]).mean() <= 5:
+            st.sold_shop_slots.append(slot)
+            st.uncertain_shop_slots = [i for i in st.uncertain_shop_slots if i != slot]
+            return
+
+
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
                           trace: PacketFastTrace) -> ShopObservation | None:
     """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""
@@ -492,6 +555,14 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
         st = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False, read_hp=False)
+        if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
+                and st.free_refreshes == r.free and st.level == r.level and st.is_rest_phase
+                and st.shop_expanded and not st.is_battle and not st.is_ready
+                and not st.is_question_round and not st.in_promo_pick and not st.shop_layout_conflict):
+            if st.round_num is None:
+                st.round_num = _closure_refresh_round(vis, context, img)
+            if st.round_num == r.round:
+                _closure_refresh_sold(vis, img, actor.k, st, r)
         if (not st.is_rest_phase or not st.shop_expanded or st.is_battle or st.is_ready
                 # A complete "回合 ??" is parsed as (15, True). A lone "?" is
                 # (None, True) and must not identify a round on its own.
