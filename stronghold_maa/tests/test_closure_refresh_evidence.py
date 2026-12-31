@@ -37,11 +37,11 @@ def _setup(g, monkeypatch, width=960):
     # Colour markers for the round (left) and durability (right).
     image[round(15*h/540):round(30*h/540), round(345*width/960):round(388*width/960), 0] = 240
     image[round(15*h/540):round(30*h/540), round(408*width/960):round(433*width/960), 2] = 240
-    g.label = OcrBox("回合", 87, 30, 104, 40, .99)
-    g.digit = OcrBox("7", 219, 31, 27, 40, .99)
+    g.label = OcrBox("回合", 7, 30, 104, 40, .99)
+    g.digit = OcrBox("7", 139, 31, 27, 40, .99)
 
     def recognize(ctx, crop, rect):
-        assert crop.shape == (100, 316, 3)
+        assert crop.shape == (100, 244, 3)
         assert crop[:, :, 0].max() >= 230 and not crop[:, :, 2].any()
         return g.boxes
 
@@ -93,10 +93,10 @@ def test_round_and_sold_tile_never_authorize_an_unsafe_retry(game, monkeypatch, 
     elif fault == "missing_digit":
         g.boxes = [g.label]
     elif fault == "extra":
-        g.boxes.append(replace(g.digit, text="18", x=280))
+        g.boxes.append(replace(g.digit, text="18", x=211))
     elif fault in ("durability", "weak", "offset", "vertical", "wrong_round"):
         g.boxes[0] = replace(g.digit, **{
-            "durability": dict(text="18"), "weak": dict(score=.94), "offset": dict(x=251),
+            "durability": dict(text="18"), "weak": dict(score=.94), "offset": dict(x=179),
             "vertical": dict(y=50), "wrong_round": dict(text="8"),
         }[fault])
     elif fault == "known_round":

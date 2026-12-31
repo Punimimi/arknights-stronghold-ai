@@ -6546,6 +6546,15 @@ class StrongholdVision:
                             if prev_ai is not None and prev_ai[5] >= float(hit_ai["confidence"]):
                                 continue
                             rect_ai = card_rects[s_ai]
+                            # 装备图案可能被头像分类器当作干员。只保留同格名称行的装备全名精确命中。
+                            if (prev_ai is not None and eff_theme == "closure" and not st.in_promo_pick
+                                    and prev_ai[3] == "equipment" and prev_ai[5] >= .90
+                                    and hit_ai["kind"] == "operator"
+                                    and rect_ai.y + .73 * rect_ai.h <= prev_ai[1] < rect_ai.y + .91 * rect_ai.h
+                                    and any(b.cx == prev_ai[0] and b.cy == prev_ai[1] and b.score >= .90
+                                            and rect_ai.x <= b.x and b.x + b.w <= rect_ai.x + rect_ai.w
+                                            and b.text.strip() == prev_ai[2] for b in strip_boxes)):
+                                continue
                             price_ai = prev_ai[4] if prev_ai is not None else classic_prices.get(s_ai)
                             if price_ai is None and price_boxes:
                                 near_ai = [

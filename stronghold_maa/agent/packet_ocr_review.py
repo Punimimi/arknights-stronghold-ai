@@ -486,19 +486,19 @@ def _closure_refresh_round(vis, context, img):
     from .geometry import PixelRect
 
     vx, vy, vw, vh = vis.geo.resolve_viewport(img.shape[1], img.shape[0])
-    patch = img[vy + round(10*vh/540):vy + round(35*vh/540),
-                vx + round(324*vw/960):vx + round(403*vw/960)]
+    patch = img[vy + round(9*vh/540):vy + round(34*vh/540),
+                vx + round(344*vw/960):vx + round(405*vw/960)]
     if not patch.size:
         return None
-    zoom = cv2.resize(patch, (316, 100), interpolation=cv2.INTER_CUBIC)
-    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 316, 100)), key=lambda b: b.x)
+    zoom = cv2.resize(patch, (244, 100), interpolation=cv2.INTER_CUBIC)
+    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 244, 100)), key=lambda b: b.x)
     if len(boxes) != 2:
         return None
     label, digit = boxes
     value = digit.text.strip()
     if (label.text.strip() == "回合" and value in {str(i) for i in range(1, 15)}
-            and min(label.score, digit.score) >= .95 and 100 <= label.cx <= 175
-            and 210 <= digit.cx <= 270 and abs(label.cy - digit.cy) <= 12
+            and min(label.score, digit.score) >= .95 and 20 <= label.cx <= 95
+            and 130 <= digit.cx <= 190 and abs(label.cy - digit.cy) <= 12
             and -5 <= digit.x - label.x - label.w <= 42):
         return int(value)
     return None
