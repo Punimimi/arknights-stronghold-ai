@@ -3628,6 +3628,23 @@ class PacketFastController:
         return False, None
 
 
+    _manual_muelsyse: tuple[PendingReceipt, int, tuple[int, str, int]] | None = None
+
+    def _take_manual_muelsyse(self):
+        """只消费一次刚收到的领取回执。旧格同名卡和后续库存不参加。"""
+        pending, self._manual_muelsyse = self._manual_muelsyse, None
+        if pending is None:
+            return None
+        purchase, seq, target = pending
+        s = self.state
+        latest = self._inventory_trail.snapshot
+        if (latest is None or latest.seq != seq
+                or self._receipt_wait is not None or not s.is_coop_mode or s.in_promo_pick
+                or s.mode_id != purchase.mode_id or s.money != purchase.money
+                or muelsyse.packet_target(purchase, s) != target):
+            return None
+        return purchase
+
     def _sell_new_muelsyse(self, purchase, st, actions, *, stop_event, on_status, pause_on_timeout):
         """一次已确认的购买只跟随一次出售，不经过下一次模型排序。"""
         if (purchase.kind != "buy" or purchase.rejected or purchase.auto_sale_attempted
@@ -7967,6 +7984,23 @@ class PacketFastController:
             if sale_held:
                 aa_blocked.add("sell")
                 blocked.update(range(ACT_SELL_START, ACT_SELL_START + 10))
+            if step_idx == 1 and not dry_run:
+                manual_buy = self._take_manual_muelsyse()
+                if manual_buy is not None and not held and not held_equips and not sale_held:
+                    followup = self._sell_new_muelsyse(
+                        manual_buy, st, actions_log, stop_event=stop_event, on_status=on_status,
+                        pause_on_timeout=pause_on_timeout,
+                    )
+                    if followup is not None:
+                        sold, paused = followup
+                        if not sold:
+                            return {
+                                "ok": bool(paused), "paused": bool(paused), "failed_kind": "sell",
+                                "degraded": True, "degraded_reason": self.trace.degraded_reason or "ack_timeout",
+                                "actions": actions_log, "ready_clicked": False,
+                                "packet_status": asdict(self.source.status()), "trace": asdict(self.trace),
+                            }
+                        st = self.project_to_controller(phase="买后即卖确认", save_snapshot=True, refresh_advisor=True)
             redirected = False
             prev_seq = self.state.last_seq
             executed = False
@@ -9175,7 +9209,55 @@ class BackgroundPacketBridge:
             except Exception:
                 pass
 
+    _manual_offer_before: PendingReceipt | None = None
+
+    def _manual_inventory_valid(self, p):
+        """库存归一化会覆盖重复格。原始行也必须与本人的每个格位一一对应。"""
+        s = self.pf.state
+        if (p.get("view_seat") not in (None, s.my_seat) or p.get("mode_id") != s.mode_id
+                or p.get("overflow_bench") or p.get("is_question_round")):
+            return False
+        for key, slots in (("bench", s.bench_entity_ids), ("shop_cards", s.shop_cards),
+                           ("equip_bag", s.equip_entity_ids)):
+            rows = p[key]
+            if (len(rows) != len(slots)
+                    or any(not isinstance(r, dict) or type(r.get("slot")) is not int
+                           or r["slot"] not in slots or not r.get("name") or r.get("uncertain")
+                           for r in rows)
+                    or len({r["slot"] for r in rows}) != len(rows)):
+                return False
+            if key != "shop_cards" and any(not r.get("entity_id") or r["entity_id"] != slots[r["slot"]]
+                                           for r in rows):
+                return False
+        return len(p["units"]) == len(s.board_units) + len(s.summon_board_cells)
+
+    def _manual_offer_candidate(self, event):
+        """满员复核中，核实本人只腾出一格、同一批免费选项仍在。"""
+        before, s = self._full_offer, self.pf.state
+        if (self._recovery_reason != "promo_full" or not s.is_coop_mode or not s.in_promo_pick
+                or s.mode_id != self._full_offer_mode or not self.recovery_current(self._recovery_turn)
+                or event.seq != s.last_seq or event.payload.get("restored_from_cache")
+                or not self._manual_inventory_valid(event.payload) or s.equip_entity_ids != before.equip_entity_ids
+                or s.level != before.level or type(before.money) is not int or s.money != before.money + 1
+                or s.shop_cards != before.shop or s.board_units != before.board
+                or s.board_entity_ids != before.board_entity_ids or s.equip_bag != before.bag
+                or s.overflow_entity_ids or before.overflow_before
+                or set(before.bench) != set(range(10)) or len(s.bench_units) != 9
+                or not s.bench_units.keys() < before.bench.keys() or not 1 <= len(before.shop) <= 3
+                or any(c.get("kind") != "operator" or not c.get("name") or c.get("price") != 0
+                       or c.get("uncertain") or c.get("bought") for c in before.shop.values())
+                or not muelsyse.enabled(self.pf._read_manual_control_safe())):
+            return None
+        gone, = before.bench.keys() - s.bench_units.keys()
+        if (before.bench[gone].get("is_summon") or not before.bench_entity_ids.get(gone)
+                or any(before.bench[i] != u or not s.bench_entity_ids.get(i)
+                       or before.bench_entity_ids.get(i) != s.bench_entity_ids[i] for i, u in s.bench_units.items())):
+            return None
+        slots = [i for i, c in before.shop.items() if muelsyse.matches(c["name"], c, s.stand_in_map)]
+        return PendingReceipt(s, "buy", slot=slots[0]) if len(slots) == 1 else None
+
     def _clear_recovery(self) -> None:
+        self._manual_offer_before = None
         if self._recovery_turn is not None and self.pf.trace.degraded_reason == self._recovery_reason:
             self.pf.trace.degraded_reason = ""
         self._recovery_turn = None
@@ -9226,6 +9308,8 @@ class BackgroundPacketBridge:
             self._full_offer = (PendingReceipt(st, "sell") if reason == "promo_full"
                                 and st.can_review_full_offer and st.roster_known and st.is_rest_phase else None)
             self._full_offer_mode = st.mode_id if self._full_offer is not None else None
+            if self._full_offer is not None:
+                self._full_offer.equip_entity_ids = st.equip_entity_ids.copy()
         if self._recovery_turn != turn and self.on_status is not None:
             self.on_status(f"[抓包恢复] R{st.round_num} {reason}，本回合不重放操作，转入画面复核")
         self._recovery_turn, self._recovery_reason = turn, reason
@@ -9340,6 +9424,7 @@ class BackgroundPacketBridge:
             # A refresh can be proved by the first inventory transition only. A
             # conflicting or second response retires it, even inside one poll.
             proof, self._ocr_refresh = self._ocr_refresh, None
+            manual, self._manual_offer_before = self._manual_offer_before, None
             # A delayed layout can finish the original move while OCR is still
             # checking the drawer. It never settles an outstanding transaction.
             move = self.pf._pending_move
@@ -9383,12 +9468,28 @@ class BackgroundPacketBridge:
                                     and not c.get("uncertain") and type(c.get("price")) is int and c["price"] > 0
                                     and st.shop_cards.get(c.get("slot"), {}).get("name") == c["name"]
                                     for c in p["shop_cards"])):
+                        if (paid and manual is not None and not p.get("duplicate_ack")
+                                and not p.get("restored_from_cache") and event.seq == st.last_seq
+                                and self._manual_inventory_valid(p)
+                                and p["ack_seq"] > manual.shop_ack_floor and manual.money == st.money
+                                and manual.level == st.level
+                                and all(st.equip_entity_ids.get(i) == uid
+                                        for i, uid in self._full_offer.equip_entity_ids.items())
+                                and all(st.equip_bag.get(i) == item for i, item in manual.bag.items())
+                                and [st.equip_bag[i].get("name") for i in st.equip_bag.keys() - manual.bag.keys()]
+                                in ([], ["变形同构体"])
+                                and manual.matches(event, st)
+                                and (target := muelsyse.packet_target(manual, st)) is not None
+                                and target[2] not in self._full_offer.bench_entity_ids.values()
+                                and muelsyse.enabled(self.pf._read_manual_control_safe())):
+                            self.pf._manual_muelsyse = (manual, event.seq, target)
                         self._clear_recovery()
                         if self.on_status:
                             self.on_status(f"[抓包恢复] R{st.round_num} 本人付费货架已恢复，结束旧晋升复核")
                         return
                     if not sync or p.get("in_promo_pick") is not True:
                         continue
+                    self._manual_offer_before = self._manual_offer_candidate(event)
                 elif p.get("in_promo_pick"):
                     continue
                 self._refresh_resynced = bool(normal_shop and self._recovery_kind == "refresh"
