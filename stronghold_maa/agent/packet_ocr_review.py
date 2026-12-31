@@ -424,6 +424,14 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
     h, w = img.shape[:2]
     _update_viewport_preserving_layout(geo, img)
     k = classic_shop.panel_scale(img, geo)
+    closure = (not k and not r.promo and kind == "operator"
+               and vis.detect_shop_theme(img, default="") == "closure")
+    if closure:
+        # 扫描整备区会按详情帧重算布局，只在本次识别副本里更新镜头。
+        from copy import copy
+        vis = copy(vis)
+        vis.geo = geo = copy(geo)
+        k = actor.k
     if (not k or not vis.has_detail_panel(img)
             or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
         return None
@@ -437,19 +445,28 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
         title = vis._run_ocr(context, img, geo.roi_detail_title(w, h))
         if not any(b.score >= .90 and "".join(b.text.split()) == name for b in title):
             return None
-        _, vy, vw, vh = geo.resolve_viewport(w, h)
-        scale = geo.base_scale(vw, vh) * k / .9
-        cards = [geo.shop_card_rect(i, w, h, k) for i in range(6)]
-        column = classic_shop.infer_upgrade_column(img, cards, vy + vh, scale)
-        if not column or column[1] != r.level:
-            return None
-        if r.promo:
-            if not vis._has_free_pick_prices(img):
+        if closure:
+            # 选中后原卡名被按钮覆盖。用可露希尔本数和原槽价签核实详情标题对应的交易。
+            screen = vis.read_state(context, img, k=k, read_shop=True, read_covenants=False, read_hp=False,
+                                    preserve_camera=True)
+            if (screen.level != r.level or screen.in_promo_pick or screen.is_ready or screen.is_battle
+                    or screen.shop_layout_conflict or not screen.shop_expanded
+                    or vis.closure_review_prices(context, img, k, [r.slot]).get(r.slot) != price):
                 return None
         else:
-            tags = classic_shop.tag_strip(img, cards, column[0], vy + vh, scale)
-            if vis._classic_prices(context, tags).get(r.slot) != price:
+            _, vy, vw, vh = geo.resolve_viewport(w, h)
+            scale = geo.base_scale(vw, vh) * k / .9
+            cards = [geo.shop_card_rect(i, w, h, k) for i in range(6)]
+            column = classic_shop.infer_upgrade_column(img, cards, vy + vh, scale)
+            if not column or column[1] != r.level:
                 return None
+            if r.promo:
+                if not vis._has_free_pick_prices(img):
+                    return None
+            else:
+                tags = classic_shop.tag_strip(img, cards, column[0], vy + vh, scale)
+                if vis._classic_prices(context, tags).get(r.slot) != price:
+                    return None
         if (vis.read_money(context, img, k=k) != r.money
                 or not vis.purchase_phase_active(context, img, round_num=r.round, promo=r.promo)
                 or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=(prior is not None))):
