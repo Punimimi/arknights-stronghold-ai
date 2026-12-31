@@ -4279,6 +4279,16 @@ class StrongholdVision:
         row_red_ratio = banner_mask.mean(axis=1)
         lower_start = max(1, int(h_roi * 0.45))
         banner_rows = np.where(row_red_ratio[lower_start:] >= 0.30)[0]
+        # 沙地和木板也能命中浅红色，不能从半格高处截掉矮召唤物。
+        # 横跨整排的深橙警示条有明确上沿时，按该上沿截取，仍排除横幅正文。
+        solid = banner_mask & ((r_ch - g_ch) >= 60)
+        solid_rows = np.where(solid[lower_start:].mean(axis=1) >= .30)[0]
+        if solid_rows.size >= 4 and solid_rows[3] == solid_rows[0] + 3:
+            # 同一条横幅可上浅下深。两段之间须露出非红色间隔，且不能把白字算作轮廓。
+            start, end = lower_start + banner_rows[0], lower_start + solid_rows[0]
+            if (start < end and row_red_ratio[start:end].min() < .20
+                    and (crop[start:end, :, :3].min(axis=2) > 210).mean(axis=1).max() < .02):
+                banner_rows = solid_rows
         y_limit = (lower_start + int(banner_rows[0]) - 1) if banner_rows.size >= 4 else h_roi
 
         slot_w = w_roi / 10.0
