@@ -143,6 +143,8 @@ class PendingReceipt:
         self.free, self.frozen, self.level = state.free_refreshes, state.frozen, state.level
         # PacketMatchState replaces records instead of mutating them in place.
         self.shop = state.shop_cards.copy()
+        if self.kind == "buy":
+            self._buy_summons = getattr(state, "summon_board_cells", {}).copy()
         self.board = state.board_units.copy()
         self.bench = state.bench_units.copy()
         moving = self.kind in ("layout", "bench")
@@ -175,7 +177,7 @@ class PendingReceipt:
         self.communicator_pool: frozenset[str] | None = None
         self.bag = state.equip_bag.copy()
         self.equip_entity_ids = (getattr(state, "equip_entity_ids", {}).copy()
-                                 if self.kind == "equip" or ethan else {})
+                                 if self.kind in ("equip", "buy") or ethan else {})
         self.last_event = "无"
         self.grip: tuple[int, int] | None = None
         self.shop_expanded: bool | None = None
@@ -289,6 +291,81 @@ class PendingReceipt:
         before = [*self.bench.values(), *self.board.values(), *self.overflow_before.values()]
         after = [*state.bench_units.values(), *state.board_units.values(), *state.overflow_bench]
         return copies(after) > copies(before)
+
+    def _duplicate_purchase_merge(self, event, state, card, offers) -> bool:
+        """同价同身份的重复卡在三合一后整页消失，按实际扣款和实体变化确认。"""
+        p = event.payload
+        cost = card.get("price")
+        if (event.kind != "action_ack" or p.get("source_msg") != 354
+                or p.get("action") not in ("buy", "receipt") or self.rejected or self.interrupted(state)
+                or type(p.get("ack_seq")) is not int or p["ack_seq"] <= self.shop_ack_floor
+                or event.seq != state.last_seq or event.seq <= self.before_seq
+                or self.seat is None or not (self.seat == p.get("seat") == p.get("my_seat"))
+                or not self.round or p.get("round_num") != self.round or self.mode_id != state.mode_id
+                or p.get("mode_id", self.mode_id) != self.mode_id or p.get("view_seat") not in (None, self.seat)
+                or p.get("replace_shop") is not True or p.get("inventory_observed") is not True
+                or p.get("roster_known") is not True or not state.roster_known or p.get("incremental") is not False
+                or p.get("is_rest_phase") is not True or p.get("in_promo_pick") is not True
+                or not state.is_rest_phase or state.is_spectating or state.decision_active or state.is_question_round
+                or any(p.get(k) for k in ("unknown_ids", "is_spectating", "is_ready", "is_battle",
+                                          "is_decision_phase", "is_question_round", "overflow_bench"))
+                or self.gear_overflow or state.overflow_bench or self.bag != state.equip_bag
+                or self.equip_entity_ids != state.equip_entity_ids or not (self.level == state.level == p.get("level"))
+                or type(cost) is not int or cost <= 0 or type(self.money) is not int or self.money < cost
+                or not (self.money - cost == state.money == p.get("money"))
+                or card.get("bought") or not card.get("name") or (self.name and self.name != card["name"])
+                or any(c.get("kind") != "operator" or c.get("uncertain") or c.get("is_stand_in") is not False
+                       or type(c.get("price")) is not int or c["price"] != cost for c in offers)):
+            return False
+        if (self._buy_summons != state.summon_board_cells or not isinstance(p.get("units"), list)
+                or len(p["units"]) != len(state.board_units) + len(self._buy_summons)):
+            return False
+        for key, rows in (("shop_cards", state.shop_cards), ("bench", state.bench_units),
+                          ("equip_bag", state.equip_bag)):
+            if not isinstance(p.get(key), list) or len(p[key]) != len(rows):
+                return False
+        rewards = p["shop_cards"]
+        if (len(rewards) != 3 or not all(
+                isinstance(c, dict) and c.get("kind") == "operator" and isinstance(c.get("name"), str)
+                and c["name"] and not c.get("bought") and not c.get("uncertain")
+                and type(c.get("price")) is int and c["price"] == 0
+                and type(c.get("slot")) is int and state.shop_cards.get(c["slot"], {}).get("name") == c["name"]
+                for c in rewards) or len({c["name"] for c in rewards}) != 3):
+            return False
+        old, new = self.board | self.bench, state.board_units | state.bench_units
+        before = self.board_entity_ids | self.bench_entity_ids
+        after = state.board_entity_ids | state.bench_entity_ids
+        owners = {uid: self.board.get(cell, {}).get("name") for cell, uid in self.board_entity_ids.items()}
+        if (old.keys() != before.keys() or new.keys() != after.keys() or not new.keys() < old.keys()
+                or len(set(self.bench_entity_ids.values())) != len(self.bench)
+                or any(uid in owners and not _owner_summon(self.bench.get(i, {}), uid, owners[uid])
+                       for i, uid in self.bench_entity_ids.items())
+                or operator_ids(self.bench, self.bench_entity_ids, self.board, self.board_entity_ids) is None
+                or operator_ids(state.bench_units, state.bench_entity_ids,
+                                state.board_units, state.board_entity_ids) is None):
+            return False
+        changed = [pos for pos in new if before[pos] != after[pos]]
+        if len(changed) != 1:
+            return False
+        pos = changed[0]
+        removed = (old.keys() - new.keys()) | {pos}
+        consumed = {before[i] for i in removed}
+        group = "units" if isinstance(pos, tuple) else "bench"
+
+        def gear(units):
+            return Counter((item.get("name"), item.get("elite")) for u in units for item in u.get("equip_items", ()))
+
+        return (len(removed) == 2 and new[pos].get("elite") is True and after[pos] not in before.values()
+                and self.inventory_id(event, group, pos, new[pos]) == after[pos]
+                and all(old[i].get("elite") is False for i in removed)
+                and gear(old[i] for i in removed) == gear([new[pos]])
+                and not consumed.intersection(after.values())
+                and not (consumed | {after[pos]}).intersection(self.equip_entity_ids.values())
+                and all(u.get("name") == card["name"] and u.get("is_stand_in") is False
+                        and not u.get("is_summon") and not u.get("uncertain")
+                        and len(u.get("equips", ())) == len(u.get("equip_items", ()))
+                        for u in (new[pos], *(old[i] for i in removed)))
+                and all(new[i] == old[i] for i in new if i != pos))
 
     def stale_shop_ack(self, event: PacketEvent) -> bool:
         p = event.payload or {}
@@ -422,6 +499,11 @@ class PendingReceipt:
         if self.kind == "buy":
             before = self.shop.get(self.slot)
             after = state.shop_cards.get(self.slot)
+            if before and not self.promo and state.in_promo_pick:
+                offers = [c for c in self.shop.values()
+                          if not c.get("bought") and c.get("name") == before.get("name")]
+                if len(offers) > 1:
+                    return self._duplicate_purchase_merge(event, state, before, offers)
             if ((p.get("source_msg") == 306 or p.get("source_msg") == 354 and p.get("replace_shop") is True)
                     and p.get("inventory_observed") is True
                     and not p.get("incremental") and "shop_cards" in p
