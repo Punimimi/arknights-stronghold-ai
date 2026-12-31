@@ -5236,6 +5236,69 @@ class PacketFastController:
         time.sleep(0.30)
         return True
 
+    def _dismiss_sale_panel(self, receipt, target, still_current) -> bool:
+        """A missed X can leave the unit selected. Clear selection only, never confirm a sale here."""
+        from .vision import PixelRect
+        actor, vis, ctx = self.actor, self.owner.vision, self._receipt_context
+        if (ctx is None or not self._force_continue_enabled() or not hasattr(actor, "dismiss_detail")
+                or (receipt.origin if receipt.origin is not None else receipt.slot) != target.position
+                or receipt.detail_closed):
+            return False
+        w, h = actor.w, actor.h
+        blank = actor.geo.blank_dismiss_point(w, h)
+        if not (.55 * w <= blank.x <= .76 * w and .17 * h <= blank.y <= .25 * h):
+            return False
+        prior = None
+        for i in range(2):
+            if i:
+                time.sleep(.12)
+            job = actor.ctrl.post_screencap().wait()
+            img = job.get() if job.succeeded else None
+            if (img is None or img.shape[:2] != (h, w) or not vis.has_detail_panel(img)
+                    or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, False)):
+                return False
+            self.trace.ocr_calls += 1
+            with vis.same_frame_ocr(ctx, img):
+                if (not vis.purchase_phase_active(ctx, img, round_num=receipt.round)
+                        or vis.read_money(ctx, img, k=actor.k) != target.money
+                        or vis.is_shop_expanded(ctx, img, k=actor.k)
+                        or vis.has_facing_prompt(ctx, img, include_sell=False)
+                        or vis.read_facing_cancel(ctx, img) is not None
+                        or vis.read_equip_replace_cancel(ctx, img) is not None):
+                    return False
+                titles = vis._run_ocr(ctx, img, vis.geo.roi_detail_title(w, h))
+                if not any(b.score >= .90 and "".join(b.text.split()) == target.name for b in titles):
+                    return False
+                roi = PixelRect(int(.22*w), int(.24*h), int(.56*w), int(.40*h))
+                labels = [b for b in vis._run_ocr(ctx, img, roi)
+                          if b.score >= .90 and "".join(b.text.split()) == "出售"]
+                if len(labels) != 1 or labels[0].cy < blank.y + .17 * h:
+                    return False
+                mark = (labels[0].cx, labels[0].cy)
+                if prior and max(abs(a-b) for a, b in zip(mark, prior)) > .012 * h:
+                    return False
+                prior = mark
+        if not still_current():
+            return False
+        st, ctl = self.state, self._read_manual_control_safe()
+        status = self.source.status()
+        if (not ctl.get("force_continue") or ctl.get("control_unavailable") or ctl.get("paused")
+                or ctl.get("pending_commands") or ctl.get("pause_before_ready")
+                or not ctl.get("click_inspect_uncertain", True) or self._check_source_unreadable() is not None
+                or status.source_kind not in ("passive_sniffer", "local_bridge")
+                or status.state != "active_plaintext" or self.source.is_eof() or receipt.mode_id != st.mode_id
+                or st.is_spectating or st.decision_active or st.is_question_round
+                or (st.is_coop_mode and st.my_seat is None) or receipt.seat != st.my_seat
+                or sale_entity(st, origin=receipt.origin, slot=receipt.slot, name=target.name) is None
+                or sum(u.get("name") == target.name for units in (st.board_units, st.bench_units)
+                       for u in units.values() if not u.get("is_summon")) != 1):
+            return False
+        self.owner._check_auto_input("click_inspect_uncertain")
+        actor.dismiss_detail()
+        receipt.detail_closed = True
+        self.trace.confirm_view_clicks += 1
+        return True
+
     def _review_timeout(
         self, prev_seq: int, receipt: PendingReceipt, *,
         can_repeat: bool, stop_event: threading.Event | None, on_status: Callable[[str], None] | None,
@@ -5335,10 +5398,17 @@ class PacketFastController:
             if on_status:
                 on_status(f"[抓包复核] 回执超时，准备核对{target.label}的干员名称和资金")
             clicks_before = self.trace.confirm_view_clicks
-            verified = inspect_target(
-                target, owner=self.owner, actor=self.actor, context=self._receipt_context,
+            check = dict(
+                owner=self.owner, actor=self.actor, context=self._receipt_context,
                 round_num=receipt.round, trace=self.trace, before_click=still_current, boss_rest=receipt.boss_rest,
             )
+            verified = inspect_target(target, **check)
+            if (not verified and not late_ack and receipt.kind == "sell"
+                    and not target.completed and self.trace.confirm_view_clicks == clicks_before
+                    and self._dismiss_sale_panel(receipt, target, still_current)):
+                if on_status:
+                    on_status(f"[抓包复核] 已点空白尝试关闭「{target.name}」出售详情，重新核对原格和余额")
+                verified = still_current() and inspect_target(target, **check)
         except (AutoInputStopped, InputChannelError):
             raise
         except Exception as exc:
