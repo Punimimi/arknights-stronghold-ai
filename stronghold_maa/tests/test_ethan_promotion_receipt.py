@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from agent.packet_capture import StrongholdCatalogMapper
 from agent.packet_fast import PacketMatchState
 from agent.packet_receipts import PendingReceipt
 from test_packet_ocr_review import game, sync  # noqa: F401
@@ -110,6 +113,120 @@ def test_copy_slot_merge_requires_a_complete_unambiguous_promotion(case):
     pending = PendingReceipt(state, "sell", slot=6)
     state.apply_event(after)
     assert not pending.matches(after, state)
+
+
+def _passenger_promotion(origin=(4, 1), copies=((3, 1), (3, 2)), promoted=(3, 1)):
+    before, after = _r11()
+
+    def place(ev, pos, name, uid, elite=False):
+        if isinstance(pos, tuple):
+            ev.payload["units"].append(dict(col=pos[0], row=pos[1], name=name, entity_id=uid,
+                                            elite=elite, equip_items=[]))
+        else:
+            ev.payload["bench"].append(_unit(pos, name, uid, elite))
+
+    for ev, money in ((before, 10), (after, 11)):
+        ev.payload.update(round_num=8, money=money, units=[], bench=[])
+        place(ev, (2, 1), "伺夜", 300)
+        place(ev, 1, "阿米娅", 100)
+    place(before, origin, "伊桑", 101)
+    for i, pos in enumerate(copies):
+        place(before, pos, "异客", 102 + i)
+    place(after, promoted, "异客", 201, True)
+    return before, after
+
+
+def _mapped(before, after):
+    mapper = StrongholdCatalogMapper()
+    return [replace(ev, payload=mapper.normalize_payload(ev.kind, ev.payload)) for ev in (before, after)]
+
+
+@pytest.mark.parametrize("origin,copies,promoted", [
+    ((4, 1), ((3, 1), (3, 2)), (3, 1)),
+    ((4, 1), ((3, 1), (3, 2)), (4, 1)),
+    ((4, 1), ((3, 1), 3), (3, 1)),
+    ((4, 1), ((3, 1), 3), 3),
+    ((4, 1), (2, 3), 3),
+    (4, ((3, 1), 3), (3, 1)),
+])
+def test_alphaark_sale_confirms_only_one_promotion_across_board_and_bench(game, origin, copies, promoted):
+    before, after = _mapped(*_passenger_promotion(origin, copies, promoted))
+    pf = game.pf
+    pf._consume_events([before])
+    board = isinstance(origin, tuple)
+    ident = dict(name="伊桑", cell=origin) if board else dict(name="伊桑", slot=origin)
+    choice = SimpleNamespace(kind="sell", raw={"uid": 101})
+    seat = SimpleNamespace(identity=lambda uid: ident)
+    ok, pending = pf._execute_alphaark_choice(choice, pf.state.to_live_screen_state(), seat, dry_run=False)
+    assert ok and (pending.origin, pending.slot) == (ident.get("cell"), ident.get("slot"))
+    game.batches[:] = [[after]]
+    assert pf._wait_ack_with_retry(
+        before.seq, "卖出伊桑", game.retry, retries=1, receipt=pending,
+        stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True,
+    ) == (True, False)
+    assert pf.trace.ack_timeouts == 0 and pf.state.money == 11 and pf.state.in_promo_pick
+    assert (pf.state.board_entity_ids | pf.state.bench_entity_ids) == {(2, 1): 300, 1: 100, promoted: 201}
+    assert game.actor.sell_board_unit.call_count == int(board)
+    assert game.actor.sell_bench_unit.call_count == int(not board)
+    game.retry.assert_not_called()
+    game.actor.ctrl.post_screencap.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "other_cell", "missing_copy_id", "reused", "other_name", "not_elite", "equipped",
+    "board_change", "bench_change", "cross_duplicate", "wrong_owner", "moved", "missing",
+    "paid_offer", "teammate", "wrong_balance", "partial", "stale",
+])
+def test_board_promotion_rejects_conflicting_or_unrelated_changes(case):
+    before, after = _passenger_promotion()
+    a, b = before.payload, after.payload
+    if case == "missing_copy_id":
+        a["units"][2].pop("entity_id")
+    elif case == "equipped":
+        a["units"][2]["equip_items"] = [dict(name="盟约之币")]
+    elif case == "board_change":
+        b["units"][0]["entity_id"] = 600
+    elif case == "bench_change":
+        b["bench"][0]["name"] = "铃兰"
+    elif case in ("cross_duplicate", "wrong_owner"):
+        for p in (a, b):
+            p["bench"][0]["entity_id"] = 300
+            if case == "wrong_owner":
+                p["bench"][0].update(is_summon=True, name="渡桥·召唤物")
+    elif case in ("moved", "missing"):
+        a["summons"] = [dict(col=0, row=0, name="伺夜·召唤物", owner_entity_id=300)]
+        if case == "moved":
+            b["summons"] = [dict(a["summons"][0], row=1)]
+    elif case == "paid_offer":
+        b["shop_cards"][0]["price"] = 1
+    elif case in ("other_cell", "reused", "other_name", "not_elite"):
+        b["units"][-1].update({"other_cell": dict(col=6), "reused": dict(entity_id=102),
+                               "other_name": dict(name="铃兰"), "not_elite": dict(elite=False)}[case])
+    elif case == "stale":
+        after = replace(after, seq=before.seq)
+    else:
+        b.update({"teammate": dict(seat=1), "wrong_balance": dict(money=12), "partial": dict(incremental=True)}[case])
+    before, after = _mapped(before, after)
+    state = PacketMatchState()
+    state.apply_event(before)
+    pending = PendingReceipt(state, "sell", origin=(4, 1))
+    state.apply_event(after)
+    assert not pending.matches(after, state)
+
+
+@pytest.mark.parametrize("board", [False, True])
+def test_unrelated_board_summon_keeps_its_cell_on_promotion(board):
+    before, after = _passenger_promotion() if board else _snow_promotion()
+    for ev in (before, after):
+        ev.payload["summons"] = [dict(col=0, row=0, name="伺夜·召唤物", owner_entity_id=300)]
+    before, after = _mapped(before, after)
+    state = PacketMatchState()
+    state.apply_event(before)
+    pending = PendingReceipt(state, "sell", **(dict(origin=(4, 1)) if board else dict(slot=6)))
+    state.apply_event(after)
+    assert state.summon_board_cells == {(0, 0): "伺夜·召唤物"}
+    assert pending.matches(after, state)
 
 
 def test_merge_keeps_slot_and_advances_to_free_offer_without_ocr(game):

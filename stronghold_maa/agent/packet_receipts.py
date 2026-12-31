@@ -153,15 +153,15 @@ class PendingReceipt:
             row["entity_id"]: dict(row) for row in getattr(state, "overflow_bench", ())
             if isinstance(row, dict) and type(row.get("entity_id")) is int
         } if self.kind in ("buy", "sell") else {}
-        ethan = (self.kind == "sell" and slot is not None and origin is None
-                 and _rule_name(self.bench.get(slot) or {}) == "伊桑")
+        sold = self.board.get(origin) if origin is not None else self.bench.get(slot)
+        ethan = self.kind == "sell" and _rule_name(sold or {}) == "伊桑"
         self._communicator_promotions: tuple[str, ...] = ()
         self._ethan_mode = (state.mode_id if ethan and state.roster_known and state.is_rest_phase
                             and not (state.is_spectating or state.decision_active or state.is_battle
                                      or state.is_ready or state.is_question_round) else None)
         self.board_entity_ids = (getattr(state, "board_entity_ids", {}).copy()
                                  if moving or self.kind in ("buy", "sell", "equip") else {})
-        self.summons = getattr(state, "summon_board_cells", {}).copy() if moving else {}
+        self.summons = getattr(state, "summon_board_cells", {}).copy() if moving or ethan else {}
         self.client_layout_seen = False
         self.client_positions: dict[str, list] = {}
         self.detail_closed = False
@@ -502,15 +502,18 @@ class PendingReceipt:
                     if not row.get("name") or not all(type(x) is int for x in pos) or pos in positions:
                         return False
                     positions.add(pos)
-            if self.origin is not None:
-                return self.origin not in state.board_units and self.sale_departed(state)
-            if self.slot not in state.bench_units and not (
-                    state.in_promo_pick and _rule_name(self.bench.get(self.slot) or {}) == "伊桑"):
-                return self.sale_departed(state)
+            sold = self.board.get(self.origin) if self.origin is not None else self.bench.get(self.slot)
+            promotion = state.in_promo_pick and not self.promo and _rule_name(sold or {}) == "伊桑"
+            if not promotion:
+                if self.origin is not None:
+                    return self.origin not in state.board_units and self.sale_departed(state)
+                if self.slot not in state.bench_units:
+                    return self.sale_departed(state)
             # 伊桑的离场奖励可以在同一帧填回原位。只接受完整的本席快照、
             # 金币恰好 +1，且所有库存变动都能由原位回填或这次回填引发的合成解释。
             # 旧回放可能没有无关棋盘干员的编号，已知编号必须稳定且原实体不可换位。
-            sold_id = self.bench_entity_ids.get(self.slot)
+            sold_id = (self.board_entity_ids.get(self.origin) if self.origin is not None
+                       else self.bench_entity_ids.get(self.slot))
             if (event.kind != "round_sync" or p.get("source_msg") != 306
                     or self.seat is None or self.seat != state.my_seat or p.get("seat") != self.seat
                     or self.round is None or p.get("round_num") != self.round
@@ -521,13 +524,13 @@ class PendingReceipt:
                     or not state.roster_known or self.money is None or state.money is None
                     or state.money != self.money + 1 or p.get("money") != state.money
                     or self.level != state.level or self.frozen != state.frozen
-                    or self.board_entity_ids != state.board_entity_ids
+                    or (not promotion and self.board_entity_ids != state.board_entity_ids)
                     or sold_id in state.board_entity_ids.values() or sold_id in state.bench_entity_ids.values()
                     or sold_id in state.overflow_entity_ids):
                 return False
             board_same = self.board == state.board_units
             if state.in_promo_pick:
-                return (board_same and self.bag == state.equip_bag
+                return (promotion and self.bag == state.equip_bag
                         and self._ethan_promotion_confirmed(event, state))
             if self.shop != state.shop_cards or self.bench.keys() != state.bench_units.keys():
                 return False
@@ -861,18 +864,23 @@ class PendingReceipt:
                 or self.free != state.free_refreshes or p.get("is_decision_phase")
                 or p.get("is_ready") or p.get("is_battle")):
             return False
-        old = self.bench.get(self.slot, {})
-        before, after = self.bench_entity_ids, state.bench_entity_ids
-        changed = [i for i in after if before.get(i) != after[i]]
+        # 棋盘用 (列, 行)，整备用整数槽号。保留两区位置，逐一核对合成以外的干员。
+        origin = self.origin if self.origin is not None else self.slot
+        prior = self.board | self.bench
+        current = state.board_units | state.bench_units
+        old = prior.get(origin, {})
+        before = self.board_entity_ids | self.bench_entity_ids
+        after = state.board_entity_ids | state.bench_entity_ids
+        changed = [i for i in current if before.get(i) != after.get(i)]
         if len(changed) != 1:
             return False
         promoted = changed[0]
-        elite = state.bench_units.get(promoted, {})
-        if promoted not in self.bench or (promoted != self.slot and self.slot in state.bench_units):
+        elite = current[promoted]
+        if promoted not in prior or promoted not in after or (promoted != origin and origin in current):
             return False
-        consumed = ((self.bench.keys() - state.bench_units.keys()) | {promoted}) - {self.slot}
+        consumed = ((prior.keys() - current.keys()) | {promoted}) - {origin}
         name = elite.get("name")
-        copies = [self.bench[i] for i in consumed]
+        copies = [prior[i] for i in consumed]
         if (_rule_name(old) != "伊桑" or not name or _rule_name(elite) == "伊桑" or not elite.get("elite")
                 or len(copies) != 2 or any(u.get("name") != name or _rule_name(u) != _rule_name(elite)
                                             for u in copies)
@@ -880,17 +888,26 @@ class PendingReceipt:
                 or any(u.get("uncertain") or u.get("is_summon") or u.get("equips") or u.get("equip_items")
                        for u in (old, elite, *copies))):
             return False
-        participants = {before.get(i) for i in consumed | {self.slot}} | {after[promoted]}
-        if (participants.intersection(self.board_entity_ids.values())
+        participants = {before.get(i) for i in consumed | {origin}} | {after[promoted]}
+        group = "units" if isinstance(promoted, tuple) else "bench"
+        owners = {uid: self.board.get(cell, {}).get("name") for cell, uid in self.board_entity_ids.items()}
+        if (len(participants) != 4 or any(type(n) is not int or n <= 0 for n in participants)
                 or participants.intersection(self.equip_entity_ids.values())
-                or before.keys() != self.bench.keys() or after.keys() != state.bench_units.keys()
-                or after.keys() - before.keys() or len(set(before.values())) != len(before)
+                or self.summons != state.summon_board_cells
+                or any(uid in owners and not _owner_summon(self.bench.get(i, {}), uid, owners[uid])
+                       for i, uid in self.bench_entity_ids.items())
+                or self.bench_entity_ids.keys() != self.bench.keys()
+                or state.bench_entity_ids.keys() != state.bench_units.keys()
+                or len(set(self.bench_entity_ids.values())) != len(self.bench)
+                or len(set(self.board_entity_ids.values())) != len(self.board_entity_ids)
+                or current.keys() - prior.keys() or after.keys() - before.keys()
                 or any(type(uid) is not int or uid <= 0 for uid in before.values())
+                or any(before.get(i) in participants for i in prior if i != origin and i not in consumed)
                 or after[promoted] in before.values()
-                or len(p["bench"]) != len(after)
-                or self.inventory_id(event, "bench", promoted, elite) != after[promoted]
-                or any(before[i] != after[i] or self.bench[i] != state.bench_units[i]
-                       for i in after if i != promoted)):
+                or len(p["bench"]) != len(state.bench_units)
+                or len(p["units"]) != len(state.board_units) + len(state.summon_board_cells)
+                or self.inventory_id(event, group, promoted, elite) != after[promoted]
+                or any(prior[i] != current[i] for i in current if i != promoted)):
             return False
         offers = p["shop_cards"]
         return (len(offers) == len(state.shop_cards) == 3
