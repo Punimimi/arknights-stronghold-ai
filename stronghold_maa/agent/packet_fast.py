@@ -5236,18 +5236,23 @@ class PacketFastController:
         time.sleep(0.30)
         return True
 
-    def _dismiss_sale_panel(self, receipt, target, still_current) -> bool:
+    def _dismiss_sale_panel(self, receipt, target, still_current, on_status) -> bool:
         """A missed X can leave the unit selected. Clear selection only, never confirm a sale here."""
         from .vision import PixelRect
+        def reject(reason):
+            if on_status:
+                on_status(f"[抓包复核] {target.label}「{target.name}」出售详情未关闭，{reason}")
+            return False
+
         actor, vis, ctx = self.actor, self.owner.vision, self._receipt_context
         if (ctx is None or not self._force_continue_enabled() or not hasattr(actor, "dismiss_detail")
                 or (receipt.origin if receipt.origin is not None else receipt.slot) != target.position
                 or receipt.detail_closed):
-            return False
+            return reject("复核条件不满足")
         w, h = actor.w, actor.h
         blank = actor.geo.blank_dismiss_point(w, h)
         if not (.55 * w <= blank.x <= .76 * w and .17 * h <= blank.y <= .25 * h):
-            return False
+            return reject("空白点超出安全区域")
         prior = None
         for i in range(2):
             if i:
@@ -5256,30 +5261,32 @@ class PacketFastController:
             img = job.get() if job.succeeded else None
             if (img is None or img.shape[:2] != (h, w) or not vis.has_detail_panel(img)
                     or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, False)):
-                return False
+                return reject(f"第{i+1}帧未确认详情和收起的商店")
             self.trace.ocr_calls += 1
             with vis.same_frame_ocr(ctx, img):
-                if (not vis.purchase_phase_active(ctx, img, round_num=receipt.round)
-                        or vis.read_money(ctx, img, k=actor.k) != target.money
-                        or vis.is_shop_expanded(ctx, img, k=actor.k)
+                if not vis.purchase_phase_active(ctx, img, round_num=receipt.round):
+                    return reject(f"第{i+1}帧未确认本回合休整")
+                if vis.read_money(ctx, img, k=actor.k) != target.money:
+                    return reject(f"第{i+1}帧未确认余额")
+                if (vis.is_shop_expanded(ctx, img, k=actor.k)
                         or vis.has_facing_prompt(ctx, img, include_sell=False)
                         or vis.read_facing_cancel(ctx, img) is not None
                         or vis.read_equip_replace_cancel(ctx, img) is not None):
-                    return False
+                    return reject(f"第{i+1}帧商店或其他弹窗遮挡")
                 titles = vis._run_ocr(ctx, img, vis.geo.roi_detail_title(w, h))
                 if not any(b.score >= .90 and "".join(b.text.split()) == target.name for b in titles):
-                    return False
+                    return reject(f"第{i+1}帧未确认姓名")
                 roi = PixelRect(int(.22*w), int(.24*h), int(.56*w), int(.40*h))
                 labels = [b for b in vis._run_ocr(ctx, img, roi)
                           if b.score >= .90 and "".join(b.text.split()) == "出售"]
                 if len(labels) != 1 or labels[0].cy < blank.y + .17 * h:
-                    return False
+                    return reject(f"第{i+1}帧未确认出售按钮或安全距离")
                 mark = (labels[0].cx, labels[0].cy)
                 if prior and max(abs(a-b) for a, b in zip(mark, prior)) > .012 * h:
-                    return False
+                    return reject("两帧出售按钮位置不稳定")
                 prior = mark
         if not still_current():
-            return False
+            return reject("原动作已变化或收到迟到回执")
         st, ctl = self.state, self._read_manual_control_safe()
         status = self.source.status()
         if (not ctl.get("force_continue") or ctl.get("control_unavailable") or ctl.get("paused")
@@ -5292,7 +5299,7 @@ class PacketFastController:
                 or sale_entity(st, origin=receipt.origin, slot=receipt.slot, name=target.name) is None
                 or sum(u.get("name") == target.name for units in (st.board_units, st.bench_units)
                        for u in units.values() if not u.get("is_summon")) != 1):
-            return False
+            return reject("实时来源、托管开关或唯一身份未通过复核")
         self.owner._check_auto_input("click_inspect_uncertain")
         actor.dismiss_detail()
         receipt.detail_closed = True
@@ -5405,7 +5412,7 @@ class PacketFastController:
             verified = inspect_target(target, **check)
             if (not verified and not late_ack and receipt.kind == "sell"
                     and not target.completed and self.trace.confirm_view_clicks == clicks_before
-                    and self._dismiss_sale_panel(receipt, target, still_current)):
+                    and self._dismiss_sale_panel(receipt, target, still_current, on_status)):
                 if on_status:
                     on_status(f"[抓包复核] 已点空白尝试关闭「{target.name}」出售详情，重新核对原格和余额")
                 verified = still_current() and inspect_target(target, **check)

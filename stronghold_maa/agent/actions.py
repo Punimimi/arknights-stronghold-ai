@@ -45,7 +45,8 @@ class ActionTimings:
 # 联机紧凑时序：仅在联机模式启用，缩短轮询与动作间等待，同时保留完整买卖回执校验与防重买防误卖安全护栏
 COOP_ACTION_TIMINGS = ActionTimings(
     double_click_interval_ms=35,
-    sell_click_wait_ms=30,
+    # 留出选中动画的时间，避免联机时 X 早于出售面板生效。
+    sell_click_wait_ms=120,
     key_hold_ms=40,
     refresh_key_hold_ms=85,
     post_buy_wait_ms=220,

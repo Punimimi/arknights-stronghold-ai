@@ -4,11 +4,35 @@ from types import SimpleNamespace
 import pytest
 
 from agent import packet_fast, packet_ocr_review
+from agent.actions import ActionTimings, COOP_ACTION_TIMINGS, NativeMaaActions, VK_X
 from agent.geometry import PixelPoint
 from agent.packet_capture import PacketIngestStatus
 from agent.packet_receipts import PendingReceipt
 from agent.vision import DetailPanelReading, OcrBox
 from test_packet_ocr_review import game, sync  # noqa: F401
+
+
+@pytest.mark.parametrize("board", [True, False])
+@pytest.mark.parametrize(("timings", "selection", "hold"), [
+    (ActionTimings(), 40, 50), (COOP_ACTION_TIMINGS, 120, 40),
+])
+def test_sale_waits_for_selection_without_extending_the_keypress(game, board, timings, selection, hold):
+    geo = game.owner.geo
+    geo.sell_drop_zone.return_value = PixelPoint(1100, 640)
+    for hotkeys in (True, False):
+        actor = NativeMaaActions(None, geo, 1280, 720, dry_run=True, prefer_hotkeys=hotkeys, timings=timings)
+        if board:
+            actor.sell_board_unit(3, 1, shop_expanded=False)
+        else:
+            actor.sell_bench_unit(9, shop_expanded=False)
+        kinds = [gesture.kind for gesture in actor.history]
+        if hotkeys:
+            assert kinds == ["click", "wait", "key", "wait"]
+            assert actor.history[1].coords == (selection,)
+            assert actor.history[2].coords == (VK_X, hold)
+        else:
+            assert kinds == ["swipe", "wait"]
+        assert actor.history[-1].coords == (timings.post_sell_wait_ms,)
 
 
 @pytest.fixture(params=["board", "bench"])
@@ -118,6 +142,8 @@ def test_wait_rechecks_original_entity_before_one_retry(sale, case):
         where = g.owner.geo.board_cell_point if g.board else g.owner.geo.bench_slot_point
         assert where.call_args.args[:2 if g.board else 1] == (g.pos if g.board else (g.pos,))
     assert g.pf.state.money == g.cash + int(ok)
+    if case == "late_before":
+        assert any("原动作已变化或收到迟到回执" in line for line in g.log)
     g.actor.sell_board_unit.assert_not_called()
     g.actor.sell_bench_unit.assert_not_called()
     g.actor.click_ready.assert_not_called()
@@ -191,6 +217,16 @@ def test_uncertain_selection_cannot_be_dismissed(sale, fault):
                           "paused": dict(paused=True), "command": dict(pending_commands=["inspect"]),
                           "pause_before_ready": dict(pause_before_ready=True)}[fault])
     assert _review(g, repeat=fault != "limit") is False
+    reason = {
+        "manual": "复核条件不满足", "unsafe_point": "空白点超出安全区域",
+        "drawer": "第1帧未确认详情和收起的商店", "money": "第1帧未确认余额",
+        "phase": "第1帧未确认本回合休整", "wheel": "第1帧商店或其他弹窗遮挡",
+        "wrong_name": "第1帧未确认姓名", "too_close": "第1帧未确认出售按钮或安全距离",
+        "missing_label": "第2帧未确认出售按钮或安全距离", "moving_label": "两帧出售按钮位置不稳定",
+        "replay": "实时来源、托管开关或唯一身份未通过复核",
+    }.get(fault)
+    if reason:
+        assert sum(g.name in line and reason in line for line in g.log) == 1
     g.actor.dismiss_detail.assert_not_called()
     g.actor.ensure_shop_open.assert_not_called()
     g.inspect.assert_not_called()
