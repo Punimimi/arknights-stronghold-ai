@@ -218,3 +218,136 @@ def test_sale_still_checks_live_target_and_own_receipt(game, case):
     else:
         game.actor.sell_bench_unit.assert_not_called()
     assert p._take_manual_muelsyse() is None and s.bench_entity_ids[8] == 208
+
+
+@pytest.mark.parametrize("case", [
+    "normal", "elite", "switch_off", "elite_auto", "sent", "sent_packet", "sale_pending", "locked", "held_equip",
+    "waiting", "move", "paused", "command", "old", "stale", "duplicate_ack", "gear", "summon",
+    "peer", "view", "cache", "incremental", "overflow", "multiple", "wrong_gold", "other_unit",
+    "other_bag", "short", "duplicate_card", "duplicate_slot", "paid", "changed", "raw_price", "raw_bool",
+    "raw_title", "still_full", "picked", "sold", "price", "title", "wallet", "muelsyse", "wrong_column",
+])
+def test_manual_full_offer_handoff_only_releases_a_verified_vacancy(game, case):
+    start, sold, _ = stream()
+    elite = case in ("elite", "elite_auto")
+    name = "镜匠" if elite else "机械师"
+    start.payload["bench"][3].update(name=name, elite=elite)
+    start.payload["money"] = 4 if elite else 9
+    sold.payload["money"] = start.payload["money"] + 1
+    for ev in (start, sold):
+        cards = ev.payload["shop_cards"]
+        if case not in ("muelsyse", "switch_off"):
+            cards[1]["name"] = "锏" if elite else "真理"
+        if case == "short":
+            cards.pop()
+        if case == "duplicate_card":
+            cards[0]["name"] = cards[1]["name"]
+        if case == "wrong_column":
+            cards[0]["slot"] = 2
+    if case == "gear":
+        start.payload["bench"][3]["equip_items"] = [dict(name="精准狙击镜")]
+    elif case == "summon":
+        start.payload["bench"][3]["is_summon"] = True
+    bridge = setup(game, start)
+    pf, turn = bridge.pf, bridge._recovery_turn
+    game.owner._alpha_offer_sale_round = 12 if case == "sent" else None
+    if case == "switch_off":
+        game.control["auto_sell_muelsyse"] = False
+    p = sold.payload
+    if case in ("peer", "view", "cache", "incremental", "duplicate_ack"):
+        p.update({"peer": dict(seat=1), "view": dict(view_seat=1), "cache": dict(restored_from_cache=True),
+                  "incremental": dict(incremental=True), "duplicate_ack": dict(duplicate_ack=True)}[case])
+    elif case == "multiple":
+        p["bench"].pop()
+    elif case == "other_unit":
+        p["bench"][0]["entity_id"] += 50
+    elif case == "other_bag":
+        p["equip_bag"][0]["entity_id"] += 1
+    elif case == "overflow":
+        p["overflow_bench"] = [dict(name="拜松", entity_id=600)]
+    elif case == "wrong_gold":
+        p["money"] += 1
+    elif case == "duplicate_slot":
+        p["shop_cards"].append(p["shop_cards"][0])
+    elif case == "changed":
+        p["shop_cards"][1]["name"] = "拜松"
+    elif case == "paid":
+        p["shop_cards"][1]["price"] = 1
+    push(bridge, sold)
+    screen = pf.state.to_live_screen_state()
+    if case == "sent_packet":
+        pf._offer_sale_turn = turn
+    elif case == "sale_pending":
+        pf._sale_for_offer = object()
+    elif case == "locked":
+        pf._held_shop_actions[3] = turn
+    elif case == "held_equip":
+        pf._held_equip_slots[2] = turn
+    elif case == "waiting":
+        pf._receipt_wait = object()
+    elif case == "move":
+        pf._pending_move = object()
+    elif case == "paused":
+        game.control["paused"] = True
+    elif case == "command":
+        game.control["pending_commands"] = ["manual"]
+    elif case == "old":
+        bridge._recovery_sync_at -= 10
+    elif case == "stale":
+        pf.state.last_seq += 1
+    elif case == "raw_price":
+        p["shop_cards"][0]["price"] = 1
+    elif case == "raw_bool":
+        p["shop_cards"][0]["price"] = False
+    elif case == "raw_title":
+        p["shop_cards"][0]["name"] = "拜松"
+    elif case == "still_full":
+        screen.hand_full = True
+    elif case == "picked":
+        screen.promo_picked = True
+    elif case == "sold":
+        screen.sold_shop_slots = [3]
+    elif case == "price":
+        screen.shop_cards[3].price = None
+    elif case == "title":
+        screen.shop_cards[3].name = "拜松"
+    elif case == "wallet":
+        screen.money += 1
+    sale = (3, name, 4, 5) if case == "elite_auto" else None
+    expected = case in ("normal", "elite", "switch_off")
+    assert bridge.resume_from_ocr(turn, screen, promo_sale=sale) is expected
+    assert (bridge._recovery_turn is None) == expected
+    pf.brain.record.assert_not_called()
+    game.actor.sell_bench_unit.assert_not_called()
+    game.actor.buy_shop_card.assert_not_called()
+    game.actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["same", "other", "absent", "cleared", "next_turn"])
+def test_missing_ocr_sale_proof_never_reclassifies_an_attempt_as_manual(game, case):
+    start, sold, _ = stream()
+    for ev in (start, sold):
+        ev.payload["shop_cards"][1]["name"] = "真理"
+    bridge = setup(game, start)
+    turn, pf = bridge._recovery_turn, bridge.pf
+    report_turn = {"other": (turn[0], 11), "absent": None}.get(case, turn)
+    # The sale was attempted, but the personal inventory has not arrived yet.
+    assert not bridge.resume_from_ocr(report_turn, pf.state.to_live_screen_state(),
+                                      promo_sale=(3, "妮芙", 16, 17))
+    assert bridge._promo_sale_reported == (case not in ("other", "absent"))
+    if case == "cleared":
+        bridge._clear_recovery()
+        assert not bridge._promo_sale_reported
+        bridge._recover_turn(turn, "promo_full", {})
+    elif case == "next_turn":
+        pf.state.round_num = sold.payload["round_num"] = 13
+        turn = (turn[0], 13)
+        bridge._recover_turn(turn, "promo_full", {})
+        assert not bridge._promo_sale_reported
+    push(bridge, sold)
+    frame = pf.state.to_live_screen_state()
+    assert bridge.resume_from_ocr(turn, frame) == (case != "same")
+    if case == "same":
+        assert bridge.resume_from_ocr(turn, frame, promo_sale=(3, "妮芙", 16, 17))
+        assert not bridge._promo_sale_reported
+    game.actor.sell_bench_unit.assert_not_called()
