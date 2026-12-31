@@ -3438,6 +3438,26 @@ class StrongholdVision:
                     if merged_val in valid_lvs:
                         lv_val = merged_val
 
+        # The compact left panel starts its digits before the standard digits
+        # ROI. Check the whole number, including room for the second digit.
+        if (lv_val is None and can_ocr and self.has_detail_panel(img)
+                and not any(self._select_detail_lv_value([b], lv_roi, valid_lvs, digits_only=False) in valid_lvs
+                            for b in lv_candidates + fresh_boxes + digit_boxes)):
+            vx, vy, vw, vh = self.geo.resolve_viewport(w, h)
+            readings = []
+            for left, top, right in ((65, 168, 112), (66, 169, 108)):
+                part = img[vy + round(top*vh/540):vy + round(195*vh/540),
+                           vx + round(left*vw/960):vx + round(right*vw/960)]
+                if not part.size or int(part.max()) - int(part.min()) < 12:
+                    return (None, None)
+                zoom = cv2.resize(part, ((right-left)*4, (195-top)*4), interpolation=cv2.INTER_CUBIC)
+                hits = self._run_ocr(context, zoom, PixelRect(0, 0, zoom.shape[1], zoom.shape[0]))
+                if (len(hits) != 1 or not hits[0].score >= .98
+                        or hits[0].text.strip() not in {str(init_lv), str(elite_lv)}):
+                    return (None, None)
+                readings.append(int(hits[0].text.strip()))
+            if readings[0] == readings[1]:
+                lv_val = readings[0]
         if lv_val is None:
             return (None, None)
         if lv_val == elite_lv:

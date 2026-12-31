@@ -1374,7 +1374,14 @@ class AlphaArkTurn(ShopActionVerifier):
             )
             # A visible but contradictory panel cannot authorize editing the
             # ledger, or a sale. Keep the slot blocked across recovery turns.
-            if rd is not None and rd.panel_opened is True and rd.name:
+            # A rechecked matching title with no legible level only invalidates
+            # this slot. A conflicting identity, elite level or equipment still
+            # blocks the transaction.
+            level_missing = (same and rd.kind == "operator" and rd.panel_opened is True
+                             and getattr(rd, "panel_rechecked", False) is True
+                             and getattr(rd, "exact_title", False) is True and rd.confidence >= .9
+                             and rd.elite is None and getattr(rd, "level", None) is None and not rd.equips)
+            if rd is not None and rd.panel_opened is True and rd.name and not level_missing:
                 raise _UnconfirmedShopAction(
                     f"晋升腾位整备#{slot}「{name}」详情矛盾，已跳过本槽，未出售"
                 )
