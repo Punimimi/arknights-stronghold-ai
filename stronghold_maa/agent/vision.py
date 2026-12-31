@@ -288,6 +288,7 @@ OCR_TEXT_CORRECTIONS: dict[str, str] = {
     "野繫": "野鬃",
     "野紫": "野鬃",
     "云边": "云迹",
+    "青积": "青枳",
 }
 
 OCR_DIGIT_CORRECTIONS: dict[str, str] = {
@@ -5668,6 +5669,26 @@ class StrongholdVision:
         if mv_join is not None and 0 <= mv_join <= 99:
             return mv_join
         return None
+
+    def closure_review_prices(self, context: Any, img: np.ndarray, k: float, slots) -> dict[int, int]:
+        """可露希尔刷新复核。按槽分隔右上角数字，避开左侧罗马数字和价签外圈。"""
+        h, w = img.shape[:2]
+        pitch = classic_shop.TAG_PITCH
+        strip = np.zeros((66, 7 * pitch, 3), np.uint8)
+        for slot in slots:
+            rect = self.geo.shop_card_rect(slot, w, h, k, theme="closure")
+            x, y = round(rect.x + rect.w * .74), round(rect.y + rect.h * .05)
+            dx, dy = round(rect.w * .055), round(rect.h * .045)
+            if min(dx, dy) < 4 or x - dx < 0 or y - dy < 0 or x + dx > w or y + dy > h:
+                continue
+            patch = img[y - dy:y + dy, x - dx:x + dx]
+            if patch.max() < 135 or np.ptp(patch.max(axis=2)) < 70:
+                continue
+            center = (slot + 1) * pitch + pitch // 2
+            strip[9:57, center - 22:center + 22] = cv2.resize(
+                patch, (44, 48), interpolation=cv2.INTER_CUBIC,
+            )
+        return self._classic_prices(context, strip)
 
     def _classic_prices(self, context: Any, strip: np.ndarray) -> dict[int, int]:
         """一次识别整排价签。拒绝跨槽、低置信及同一价签的冲突读数，-1 为升级费。"""

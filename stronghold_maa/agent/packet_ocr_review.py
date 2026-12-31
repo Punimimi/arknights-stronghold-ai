@@ -500,6 +500,16 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
                 or st.shop_layout_conflict or st.uncertain_shop_slots or st.level is None
                 or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True)):
             return None
+        if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
+                and st.free_refreshes == r.free and any(c.price is None for c in st.shop_cards.values())):
+            prices = vis.closure_review_prices(context, img, actor.k, st.shop_cards)
+            for slot, card in st.shop_cards.items():
+                price = prices.get(slot)
+                if price is None:
+                    continue
+                if card.price is not None and card.price != price:
+                    return None
+                card.price = price
     cards = st.shop_cards
     if any(c.uncertain or c.bought or c.confidence < .85 or not c.name or c.slot != i
            for i, c in cards.items()):
