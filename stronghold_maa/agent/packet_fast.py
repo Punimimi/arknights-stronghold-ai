@@ -1468,6 +1468,7 @@ class PacketFastController:
         self._ready_recheck_turn: tuple | None = None
         self._boss_animation: tuple[int, int, str, float] | None = None
         self._solo_roll: tuple[int, int | None, int | None, float] | None = None
+        self._coop_shop_at: tuple[int, int, int, float] | None = None
         self._solo_worn_at: tuple[int, int | None, int, float] | None = None
         self._held_equip_slots: dict[int, tuple[int, int | None]] = {}
         self._viewport_synced_round: int | None = None
@@ -3523,7 +3524,18 @@ class PacketFastController:
             return True, PendingReceipt(self.state, "upgrade")
 
         if kind == "refresh":
-            self.actor.refresh_shop(shop_expanded=bool(st.shop_expanded), button_center=st.refresh_button_center)
+            # 联机普通付费刷新改走已展开的刷新按钮，仍只派发一次。
+            p = self.state
+            direct = (p.is_coop_mode and p.my_seat is not None and p.is_rest_phase
+                      and not p.in_promo_pick and not p.is_battle and not p.is_ready
+                      and not p.is_spectating and not p.decision_active and st.shop_expanded
+                      and type(p.money) is int and p.money >= 1
+                      and p.free_refreshes == 0 and p.refresh_cost in (None, 1)
+                      and st.refresh_button_center is not None)
+            if direct:
+                self.actor.refresh_shop(shop_expanded=True, button_center=st.refresh_button_center, force_pointer=True)
+            else:
+                self.actor.refresh_shop(shop_expanded=bool(st.shop_expanded), button_center=st.refresh_button_center)
             return True, PendingReceipt(self.state, "refresh")
 
         if kind == "freeze":
@@ -4315,11 +4327,15 @@ class PacketFastController:
         """Account for a drawer or equipment animation only until its deadline."""
         self._boss_animation = None
         self._solo_roll = None
+        self._coop_shop_at = None
         self._solo_worn_at = None
         # An actual bench attachment can leave the detail camera moving after
         # the server has acknowledged it. Exclude consumed and returned items.
         p = self.state
         pos = getattr(receipt, "recipient", None)
+        if (p.is_coop_mode and receipt.kind in ("refresh", "buy") and p.my_seat is not None
+                and not p.in_promo_pick and not receipt.promo and not receipt.interrupted(p)):
+            self._coop_shop_at = (receipt.epoch, receipt.round, receipt.seat, time.monotonic())
         if (receipt.kind == "equip" and type(pos) is int and not p.is_coop_mode
                 and str(p.mode_id or "").startswith("mode_single_") and p.my_seat is not None
                 and getattr(self.brain, "variant", None) == "uabq_gf_split"
@@ -4479,16 +4495,20 @@ class PacketFastController:
                 st, on_status=on_status, stop_event=stop_event, still_current=current)
             if opened is None:
                 return False
-            # 联机从棋盘切回商店时，抽屉可见可能早于刷新快捷键可用。
-            # 仅等刚展开后的首次刷新，延时内到达的库存和手动接管优先。
-            if (poll and opened and shop_kind == "refresh" and self.state.is_coop_mode
+            # 回执可早于商店动画结束。只补足联机下一次刷新前的间隔，计入推理和展开耗时。
+            if (poll and shop_kind == "refresh" and self.state.is_coop_mode
                     and self.state.my_seat is not None):
-                if stop_event is None:
-                    time.sleep(.18)
-                elif stop_event.wait(.18):
-                    return False
-                if not current() or self._probe_live_shop_expanded() is not True:
-                    return False
+                remaining = .18 if opened else 0.
+                prior = self._coop_shop_at
+                if prior and prior[:3] == (self.state.match_epoch, self.state.round_num, self.state.my_seat):
+                    remaining = max(remaining, .50 - (time.monotonic() - prior[3]))
+                if remaining > 0:
+                    if stop_event is None:
+                        time.sleep(remaining)
+                    elif stop_event.wait(remaining):
+                        return False
+                    if not current() or self._probe_live_shop_expanded() is not True:
+                        return False
             if poll and not self._wait_solo_shop_control(
                     shop_kind, opened, stop_event=stop_event, current=current):
                 return False
