@@ -5295,6 +5295,13 @@ class StrongholdVision:
         if panel_k and classic_shop.collapsed_badge(img, self.geo):
             return False
         k = panel_k or k
+        # 可露希尔的收起等级牌可定位实际缩放。按错误比例取样时，刷新框会落在黄色地图上。
+        if not panel_k:
+            badge_k = self._closure_badge_scale(img, self.geo)
+            if (badge_k is not None and badge_k != k
+                    and self.detect_shop_theme(img, default="") == "closure"
+                    and self.has_ready_button_fast(img, badge_k)):
+                k = badge_k
         s = self.geo.base_scale(w, h) * max(0.75, float(k))
         if self.has_lit_refresh(img, k):
             return True
