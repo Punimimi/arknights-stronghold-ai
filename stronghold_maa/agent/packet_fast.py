@@ -4421,6 +4421,7 @@ class PacketFastController:
             if self._check_source_unreadable() is not None:
                 return False
             if (snapshot() != before or self.state.round_num != getattr(st, "round_num", self.state.round_num)
+                    or (shop_kind == "refresh" and self.state.is_coop_mode and self.state.decision_active)
                     or (shop_kind in ("refresh", "freeze", "sell") and self.state.decision_active
                         and str(self.state.mode_id or "").startswith("mode_single_"))
                     or not (self.state.is_rest_phase or self.state.in_promo_pick)
@@ -4478,6 +4479,16 @@ class PacketFastController:
                 st, on_status=on_status, stop_event=stop_event, still_current=current)
             if opened is None:
                 return False
+            # 联机从棋盘切回商店时，抽屉可见可能早于刷新快捷键可用。
+            # 仅等刚展开后的首次刷新，延时内到达的库存和手动接管优先。
+            if (poll and opened and shop_kind == "refresh" and self.state.is_coop_mode
+                    and self.state.my_seat is not None):
+                if stop_event is None:
+                    time.sleep(.18)
+                elif stop_event.wait(.18):
+                    return False
+                if not current() or self._probe_live_shop_expanded() is not True:
+                    return False
             if poll and not self._wait_solo_shop_control(
                     shop_kind, opened, stop_event=stop_event, current=current):
                 return False
