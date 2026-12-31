@@ -32,6 +32,86 @@ def _r11():
     return before, after
 
 
+def _snow_promotion(slot=8, rnd=9):
+    """合成样本。棋盘本体和不参与合成的召唤物共用编号。"""
+    before, after = _r11()
+    for ev in (before, after):
+        ev.payload.update(round_num=rnd, units=[dict(col=3, row=3, name="伺夜", entity_id=300)])
+        ev.payload["bench"] = [_unit(1, "阿米娅", 100),
+                               dict(_unit(2, "伺夜·召唤物", 300), is_summon=True)]
+    before.payload["bench"].extend([_unit(4, "雪猎", 101), _unit(6, "伊桑", 102), _unit(8, "雪猎", 103)])
+    after.payload["bench"].append(_unit(slot, "雪猎", 201, True))
+    return before, after
+
+
+@pytest.mark.parametrize("slot,rnd", [(8, 9), (4, 9), (6, 9), (8, 15)])
+def test_merge_in_any_participant_slot_advances_on_personal_sync(game, slot, rnd):
+    before, after = _snow_promotion(slot, rnd)
+    pf = game.pf
+    pf._consume_events([before])
+    receipt = PendingReceipt(pf.state, "sell", slot=6)
+    game.batches[:] = [[after]]
+    assert pf._wait_ack_with_retry(
+        before.seq, "卖出整备 #6「伊桑」", game.retry, retries=1, receipt=receipt,
+        stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True,
+    ) == (True, False)
+    assert pf.trace.ack_timeouts == 0
+    assert pf.state.in_promo_pick and pf.state.money == 1
+    assert pf.state.bench_entity_ids == {1: 100, 2: 300, slot: 201}
+    assert pf.state.bench_units[slot]["elite"]
+    game.actor.ctrl.post_screencap.assert_not_called()
+    game.inspect.assert_not_called()
+    game.retry.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "before_overflow", "copy_overflow", "elite_overflow", "copy_on_board", "copy_in_bag",
+    "bag_replaced", "other_mode", "question", "uncertain", "old_id", "wrong_copy",
+    "other_slot", "sold_slot_refilled", "second_change", "extra_loss", "not_elite",
+    "paid", "wrong_seat", "not_306", "incremental", "no_promo", "wrong_price",
+])
+def test_copy_slot_merge_requires_a_complete_unambiguous_promotion(case):
+    before, after = _snow_promotion()
+    a, b = before.payload, after.payload
+    if case == "before_overflow":
+        a["overflow_bench"] = [dict(name="雪猎", entity_id=201, y=-10)]
+    elif case in ("copy_overflow", "elite_overflow"):
+        uid = 101 if case == "copy_overflow" else 201
+        b["overflow_bench"] = [dict(name="雪猎", entity_id=uid, y=-10)]
+    elif case == "copy_on_board":
+        a["units"][0]["entity_id"] = b["units"][0]["entity_id"] = 101
+    elif case in ("copy_in_bag", "bag_replaced"):
+        for p, uid in ((a, 401), (b, 402)):
+            p["equip_bag"] = [dict(slot=3, name="盟约之币", entity_id=101 if case == "copy_in_bag" else uid)]
+    elif case == "other_mode":
+        a["mode_id"] = "mode_single"
+    elif case == "uncertain":
+        a["bench"][2]["uncertain"] = True
+    elif case == "wrong_copy":
+        a["bench"][2]["name"] = "铃兰"
+    elif case == "sold_slot_refilled":
+        b["bench"].append(_unit(6, "伊桑", 202))
+    elif case == "second_change":
+        b["bench"][0]["entity_id"] = 202
+    elif case == "extra_loss":
+        b["bench"].pop(0)
+    elif case in ("old_id", "other_slot", "not_elite"):
+        b["bench"][-1].update({"old_id": dict(entity_id=101), "other_slot": dict(slot=5),
+                              "not_elite": dict(elite=False)}[case])
+    elif case == "wrong_price":
+        b["shop_cards"][0]["price"] = 1
+    else:
+        b.update({"question": dict(is_question_round=True), "paid": dict(money=0),
+                  "wrong_seat": dict(seat=2), "not_306": dict(source_msg=310),
+                  "incremental": dict(incremental=True), "no_promo": dict(in_promo_pick=False)}[case])
+    state = PacketMatchState()
+    state.apply_event(before)
+    pending = PendingReceipt(state, "sell", slot=6)
+    state.apply_event(after)
+    assert not pending.matches(after, state)
+
+
 def test_merge_keeps_slot_and_advances_to_free_offer_without_ocr(game):
     before, after = _r11()
     pf = game.pf

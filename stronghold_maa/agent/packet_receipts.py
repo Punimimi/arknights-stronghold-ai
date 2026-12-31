@@ -504,7 +504,8 @@ class PendingReceipt:
                     positions.add(pos)
             if self.origin is not None:
                 return self.origin not in state.board_units and self.sale_departed(state)
-            if self.slot not in state.bench_units:
+            if self.slot not in state.bench_units and not (
+                    state.in_promo_pick and _rule_name(self.bench.get(self.slot) or {}) == "伊桑"):
                 return self.sale_departed(state)
             # 伊桑的离场奖励可以在同一帧填回原位。只接受完整的本席快照、
             # 金币恰好 +1，且所有库存变动都能由原位回填或这次回填引发的合成解释。
@@ -845,9 +846,14 @@ class PendingReceipt:
         return bool(gift_id and gift_id != unit_id and gift_id not in previous and gift_id == after_eq.get(slot))
 
     def _ethan_promotion_confirmed(self, event: PacketEvent, state: PacketMatchState) -> bool:
-        """伊桑离场送出的第三张牌可直接合成，精英占回原槽并弹出免费三选一。"""
+        """伊桑离场送出的第三张牌可直接合成，精英留在三个参与槽之一并弹出免费三选一。"""
         p = event.payload
         if (not state.is_coop_mode or not state.is_rest_phase or p.get("my_seat") != self.seat
+                or not self._ethan_mode or self._ethan_mode != state.mode_id
+                or p.get("mode_id", self._ethan_mode) != self._ethan_mode
+                or state.is_question_round or p.get("is_question_round")
+                or self.gear_overflow or state.overflow_bench or p.get("overflow_bench")
+                or self.equip_entity_ids != state.equip_entity_ids
                 or p.get("inventory_observed") is not True or p.get("roster_known") is not True
                 or p.get("is_rest_phase") is not True or p.get("in_promo_pick") is not True
                 or p.get("unknown_ids") or p.get("error") or p.get("ok") is False
@@ -856,26 +862,35 @@ class PendingReceipt:
                 or p.get("is_ready") or p.get("is_battle")):
             return False
         old = self.bench.get(self.slot, {})
-        elite = state.bench_units.get(self.slot, {})
-        consumed = self.bench.keys() - state.bench_units.keys()
+        before, after = self.bench_entity_ids, state.bench_entity_ids
+        changed = [i for i in after if before.get(i) != after[i]]
+        if len(changed) != 1:
+            return False
+        promoted = changed[0]
+        elite = state.bench_units.get(promoted, {})
+        if promoted not in self.bench or (promoted != self.slot and self.slot in state.bench_units):
+            return False
+        consumed = ((self.bench.keys() - state.bench_units.keys()) | {promoted}) - {self.slot}
         name = elite.get("name")
         copies = [self.bench[i] for i in consumed]
         if (_rule_name(old) != "伊桑" or not name or _rule_name(elite) == "伊桑" or not elite.get("elite")
                 or len(copies) != 2 or any(u.get("name") != name or _rule_name(u) != _rule_name(elite)
                                             for u in copies)
                 or any(u.get("elite") for u in (old, *copies))
-                or any(u.get("is_summon") or u.get("equips") or u.get("equip_items")
+                or any(u.get("uncertain") or u.get("is_summon") or u.get("equips") or u.get("equip_items")
                        for u in (old, elite, *copies))):
             return False
-        before, after = self.bench_entity_ids, state.bench_entity_ids
-        if (before.keys() != self.bench.keys() or after.keys() != state.bench_units.keys()
+        participants = {before.get(i) for i in consumed | {self.slot}} | {after[promoted]}
+        if (participants.intersection(self.board_entity_ids.values())
+                or participants.intersection(self.equip_entity_ids.values())
+                or before.keys() != self.bench.keys() or after.keys() != state.bench_units.keys()
                 or after.keys() - before.keys() or len(set(before.values())) != len(before)
                 or any(type(uid) is not int or uid <= 0 for uid in before.values())
-                or self.slot not in after or after[self.slot] in before.values()
+                or after[promoted] in before.values()
                 or len(p["bench"]) != len(after)
-                or self.inventory_id(event, "bench", self.slot, elite) != after[self.slot]
+                or self.inventory_id(event, "bench", promoted, elite) != after[promoted]
                 or any(before[i] != after[i] or self.bench[i] != state.bench_units[i]
-                       for i in after if i != self.slot)):
+                       for i in after if i != promoted)):
             return False
         offers = p["shop_cards"]
         return (len(offers) == len(state.shop_cards) == 3
