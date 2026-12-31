@@ -543,8 +543,31 @@ def _closure_refresh_sold(vis, img, k, st, r):
             return
 
 
+def _closure_free_button(vis, context, img, count):
+    """Verify both the free count and the actual refresh label in the control strip."""
+    import cv2
+    from .geometry import PixelRect
+
+    vx, vy, vw, vh = vis.geo.resolve_viewport(img.shape[1], img.shape[0])
+    x, y = vx + round(851*vw/960), vy + round(331*vh/540)
+    roi = img[y:vy + round(379*vh/540), x:vx + round(953*vw/960)]
+    if not roi.size or type(count) is not int or count <= 0:
+        return None
+    zoom = cv2.resize(roi, (408, 192), interpolation=cv2.INTER_CUBIC)
+    boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 408, 192)), key=lambda b: b.cy)
+    if len(boxes) != 2:
+        return None
+    free, label = boxes
+    if (free.text.strip().upper().replace("×", "X") != f"FREEX{count}" or label.text.strip() != "刷新"
+            or not (free.score >= .95 and label.score >= .95)
+            or not (150 <= free.cx <= 255 and 30 <= free.cy <= 85
+                    and 218 <= label.cx <= 300 and 100 <= label.cy <= 165)):
+        return None
+    return round(x + label.cx * roi.shape[1] / 408), round(y + label.cy * roi.shape[0] / 192)
+
+
 def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context: Any,
-                          trace: PacketFastTrace) -> ShopObservation | None:
+                          trace: PacketFastTrace, missing_quote=False) -> ShopObservation | None:
     """Reconcile a missing shop update using the unselected shelf, wallet and new bench slot."""
     vis = owner.vision
     job = actor.ctrl.post_screencap().wait()
@@ -555,8 +578,18 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
         st = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False, read_hp=False)
+        free_quote = (missing_quote and r.kind == "refresh" and st.theme == "closure"
+                      and r.refresh_cost is None and r.free == 0 and r.frozen is False
+                      and st.refresh_cost == 0 and st.free_refreshes > 0 and st.money == r.money
+                      and st.level == r.level and not st.sold_shop_slots)
+        if free_quote:
+            from .refresh_recovery import same_button
+            point = _closure_free_button(vis, context, img, st.free_refreshes)
+            if not point or (st.refresh_button_center and not same_button(st.refresh_button_center, point)):
+                return None
+            st.refresh_button_center = point
         if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
-                and st.free_refreshes == r.free and st.level == r.level and st.is_rest_phase
+                and (st.free_refreshes == r.free or free_quote) and st.level == r.level and st.is_rest_phase
                 and st.shop_expanded and not st.is_battle and not st.is_ready
                 and not st.is_question_round and not st.in_promo_pick and not st.shop_layout_conflict):
             if st.round_num is None:
@@ -572,7 +605,7 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
                 or vis.has_facing_prompt(context, img, include_sell=True, skip_mid_if_expanded=True)):
             return None
         if (r.kind == "refresh" and st.theme == "closure" and st.money == r.money
-                and st.free_refreshes == r.free and any(c.price is None for c in st.shop_cards.values())):
+                and (st.free_refreshes == r.free or free_quote) and any(c.price is None for c in st.shop_cards.values())):
             prices = vis.closure_review_prices(context, img, actor.k, st.shop_cards)
             for slot, card in st.shop_cards.items():
                 price = prices.get(slot)
@@ -599,6 +632,13 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
             and (offers[i].get("price") is None or cards[i].price == offers[i]["price"])
             for i in visible))
 
+    if free_quote:
+        before = shelf(st)
+        center = button(st, actor)
+        if (not before or not center or before.sold or before.capacity != r.refresh_capacity
+                or len(cards) != before.capacity or not same_shelf()):
+            return None
+        return ShopObservation(st.money, evidence, unchanged=True, refresh=before, center=center)
     same_credits = st.free_refreshes == r.free
     same_freeze = r.frozen is None or st.frozen == r.frozen
     if (st.level == r.level and st.money == r.money and same_credits and same_freeze and same_shelf()
