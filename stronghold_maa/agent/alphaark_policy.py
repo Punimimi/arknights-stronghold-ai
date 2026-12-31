@@ -1844,6 +1844,13 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             discount = int(count >= 80) + int(count >= 150)
             base = OP_PRICE_BY_TIER.get(spec.tier)
             if base is not None and discount:
+                # 远见失活后层数仍保留。本人已确认的原价卡不再预扣历史折扣。
+                if (type(card.price) is int and card.price == base
+                        and getattr(card, "is_stand_in", None) is False
+                        and getattr(card, "canonical_name", "") == canonical
+                        and getattr(card, "inspect_status", None) == "confirmed"
+                        and not card.uncertain and not card.bought):
+                    return base
                 return max(0, base - discount)
         # 雪域礼赠 only changes the first Kjerag purchase. The live tag
         # distinguishes it from subsequent purchases in the same round.

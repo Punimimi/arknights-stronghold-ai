@@ -79,3 +79,57 @@ def test_native_rank_one_gold_and_foresight_are_independent(variant):
                 assert offers == {slot: price for slot, price in prices.items() if price <= wallet}
     finally:
         brain.runner.close()
+
+
+@pytest.mark.parametrize("name", ["寒檀", "空弦"])
+@pytest.mark.parametrize("source, observed, expected", [
+    ("packet", 3, 3), ("packet", 2, 2), ("packet", 1, 2), ("ocr", 3, 2),
+])
+def test_inactive_foresight_preserves_verified_full_price_only(demo, name, source, observed, expected):
+    from agent.packet_fast import PacketEvent, PacketMatchState
+
+    _, brain, _, _, _ = demo
+    brain.ops |= {name}
+    state = PacketMatchState()
+    shop = [dict(slot=4, name=name, kind="operator", price=observed, is_stand_in=False)]
+    payload = dict(seat=2, my_seat=2, round_num=15, is_rest_phase=True, money=4, level=5,
+                   source_msg=306, shop_cards=shop, covenant_layers={"远见": 82})
+    state.apply_event(PacketEvent(1, 1, "round_sync", payload))
+    st = state.to_live_screen_state()
+    if source == "ocr":
+        st.shop_cards[4] = ShopSlotReading(4, name, "operator", price=observed, inspect_status="confirmed")
+    brain.sync_live_state(st, map_id="m10")
+    seat = Seat(dict(promo=False, shop=[], level=5, money=4, bench=[], unknown_bench=[],
+                     layers=st.covenant_layers))
+    brain._read_shop(seat, st)
+    [entry] = seat.state["shop"]
+    assert entry["price"] == expected and st.shop_cards[4].price == observed
+    assert st.covenant_layers == {"远见": 82}
+    row = dict(entry, kind="buy")
+    if observed != expected:
+        with pytest.raises(AlphaArkPriceMismatch):
+            brain._candidate(row, seat, st, (), (), True)
+    else:
+        assert brain._candidate(row, seat, st, (), (), True).slot == 4
+        seat.state["money"] = expected - 1
+        assert brain._candidate(row, seat, st, (), (), True) == "余额不足"
+
+
+@pytest.mark.parametrize("name, base", [("寒檀", 3), ("空弦", 3), ("渡桥", 3), ("纯烬艾雅法拉", 4)])
+def test_retained_layers_do_not_override_identity_or_apply_a_partial_discount(demo, name, base):
+    from dataclasses import replace
+
+    _, brain, _, _, _ = demo
+    brain.ops |= {name}
+    card = ShopSlotReading(4, name, "operator", price=base, canonical_name=name,
+                           is_stand_in=False, inspect_status="confirmed")
+    for key in ("远见", "visiShip"):
+        for count, discount in ((79, 0), (80, 1), (149, 1), (150, 2), (201, 2)):
+            layers = {key: count}
+            assert brain._shop_base_price(card, layers) == (base if discount else None)
+            for change in (dict(is_stand_in=True), dict(is_stand_in=None), dict(canonical_name=""),
+                           dict(inspect_status="none"), dict(uncertain=True), dict(bought=True),
+                           dict(price=base - 1), dict(price=0), dict(price=float(base))):
+                assert brain._shop_base_price(replace(card, **change), layers) == (
+                    base - discount if discount else None
+                )
