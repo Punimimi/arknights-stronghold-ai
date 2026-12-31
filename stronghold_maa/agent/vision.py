@@ -6168,6 +6168,31 @@ class StrongholdVision:
                         deduped_cards[-1] = item_mc
                 else:
                     deduped_cards.append(item_mc)
+            # 满员时价签仍可见，但整排 OCR 会漏掉单字卡名。只读物理缺槽的姓名行，
+            # 避开左侧职业图标。已有文字、确认购买或版面冲突均不能靠推断补名。
+            if (eff_theme == "closure" and not classic_k and free == {3, 4, 5}
+                    and st.hand_full and st.is_rest_phase and not st.is_ready and not st.is_battle
+                    and not controls_only and not self.has_detail_panel(img)
+                    and len(deduped_cards) == 2 and not st.shop_layout_conflict
+                    and all(c[3] == "operator" and c[4] in (None, 0) and c[5] >= .90 for c in deduped_cards)):
+                slots = {i: self.geo.shop_card_rect(i, w, h, k, theme=eff_theme) for i in free}
+                found = promo_columns([(c[0], c[1]) for c in deduped_cards], slots)
+                if found:
+                    missing, = free.difference(found)
+                    box = slots[missing]
+                    band = PixelRect(round(box.x + .16 * box.w), round(box.y + .70 * box.h),
+                                     round(.74 * box.w), round(.23 * box.h))
+                    if not any(band.x <= b.cx < band.x + band.w and band.y <= b.cy < band.y + band.h
+                               for b in strip_boxes):
+                        labels = self._run_ocr(context, img, band)
+                        if len(labels) == 1:
+                            b = labels[0]
+                            name = b.text.strip()
+                            if (len(name) == 1 and b.score >= .95 and badge_catalog.get(name) == (name, "operator")
+                                    and .20 <= (b.cx - box.x) / box.w <= .36
+                                    and .76 <= (b.cy - box.y) / box.h <= .85 and b.w < .25 * box.w):
+                                deduped_cards.append((b.cx, b.cy, name, "operator", 0, b.score))
+                                deduped_cards.sort(key=lambda c: c[0])
             # 实机三合一免费三选一结构化检测：兼容无标价(None)与显式 0 金圆圈(0)，且放宽横坐标阈值至 0.36w 覆盖左移布局！
             # 经典版用实测三个青色零价环或明确标题，不能把漏读价签当成免费晋升。
             if not classic_k and not st.in_promo_pick and 1 <= len(deduped_cards) <= 3:
