@@ -8170,13 +8170,17 @@ class StrongholdAgentController:
         if self._resolve_play_mode() != PLAY_MODE_COOP or self._match_settled:
             return None
         bridge = self._packet_bridge
+        last_round = getattr(self._last_live_state, "round_num", None)
         if bridge is not None:
             if self._watching_teammate() or bridge.is_decision_active():
                 return None
             if bridge.is_in_battle():
                 return bridge.pf.state.round_num
-        # During OCR fallback the last packet can still refer to a previous round.
-        return getattr(self._last_live_state, "round_num", None)
+            # 切场时旧战斗横幅还在。已确认同轮或更新的休整期时，不再展开交流面板。
+            packet_round = bridge.pf.state.round_num
+            if last_round and packet_round and packet_round >= last_round and bridge.is_rest_turn_ready()[0]:
+                return None
+        return last_round
 
     def check_coop_emote(self, image: Any) -> Emote | None:
         # Manual control was polled first. No additional OCR, disk reads or

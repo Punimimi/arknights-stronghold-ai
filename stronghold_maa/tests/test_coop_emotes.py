@@ -10,7 +10,9 @@ import pytest
 import run_live
 from agent.coop_emotes import BattlePanel, Emote, emote_settings
 from agent.coop_support import is_coop_spectator_view
+from agent.packet_fast import BackgroundPacketBridge
 from test_alphaark_web import _prepare_temp_root
+from test_packet_fast import _ScriptedPacketSource
 from test_packet_match_flow import _FakeController, _make_controller
 from web_ui import StrongholdWebController
 
@@ -294,6 +296,66 @@ def test_packet_and_visual_paths_use_the_same_guarded_action(controls, monkeypat
     assert checks["Stronghold_CheckCoopEmote"]().analyze(ctx, SimpleNamespace(image=device.image))
     actions["Stronghold_SendCoopEmote"]().run(ctx, None)
     assert device.clicks == [(58, 500), (125, 432)]
+
+
+def _rest_bridge(core, rd, source_state="active_plaintext"):
+    bridge = BackgroundPacketBridge(_ScriptedPacketSource([], status_state=source_state), owner=core)
+    core._packet_bridge = bridge
+    state = bridge.pf.state
+    state.mode_id = "mode_multi_abyss"
+    state.round_num = rd
+    state.is_rest_phase = state.roster_known = True
+    return state
+
+
+@pytest.mark.parametrize("rd", [5, 6])
+@pytest.mark.parametrize("event", ["win", "loss"])
+def test_confirmed_rest_rejects_a_lingering_result_without_consuming_it(controls, rd, event):
+    web, core = controls
+    enable(web, core)
+    core._last_live_state.round_num = 5
+    state = _rest_bridge(core, rd)
+    device = Recorder(frame(event), frame(event, panel=True))
+    assert core.check_coop_emote(device.image) is None
+    assert core._emotes.last_result == 0
+    assert not core.execute_coop_emote(context(device))
+    assert not device.clicks
+    state.is_rest_phase, state.is_battle = False, True
+    assert core.check_coop_emote(frame("active")) is None
+    assert core.check_coop_emote(device.image) == Emote(rd, event, SLOTS[event])
+    assert core.execute_coop_emote(context(device))
+    assert len(device.clicks) == 2
+
+
+@pytest.mark.parametrize("when", ["before_open", "after_open"])
+def test_rest_arriving_during_emote_stops_further_clicks(controls, when):
+    web, core = controls
+    enable(web, core)
+    core._last_live_state.round_num = 5
+    state = _rest_bridge(core, 5)
+    state.is_rest_phase, state.is_battle = False, True
+
+    def next_round():
+        state.round_num = 6
+        state.is_rest_phase, state.is_battle = True, False
+
+    device = Recorder(frame(), frame(panel=True), next_round)
+    assert core.check_coop_emote(device.image) == Emote(5, "win", 5)
+    if when == "before_open":
+        next_round()
+    assert not core.execute_coop_emote(context(device))
+    assert device.clicks == ([] if when == "before_open" else [(58, 500)])
+
+
+@pytest.mark.parametrize("case", ["older", "no_roster", "unreadable"])
+def test_unconfirmed_or_older_rest_keeps_visual_result(controls, case):
+    web, core = controls
+    enable(web, core)
+    core._last_live_state.round_num = 5
+    source = "unsupported_binary_protocol" if case == "unreadable" else "active_plaintext"
+    state = _rest_bridge(core, 4 if case == "older" else 5, source)
+    state.roster_known = case != "no_roster"
+    assert core.check_coop_emote(frame()) == Emote(5, "win", 5)
 
 
 def test_stale_packet_round_defers_to_ocr_and_waits_for_a_new_battle(controls):
