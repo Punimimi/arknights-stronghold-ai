@@ -3726,10 +3726,81 @@ class PacketFastController:
         )
         self.trace.actions_executed += len(actions) - count
 
+    def _offer_slot_refilled(self, receipt: PendingReceipt) -> bool:
+        """Only a confirmed free pick into the vacant slot ends the previous sale guard."""
+        from .packet_wait import _inventory
+
+        st, event = self.state, self._inventory_trail.snapshot
+        turn = (st.match_epoch, st.round_num, st.my_seat, st.mode_id)
+        if (self._offer_sale_turn not in (None, turn) or event is None or receipt.rejected
+                or receipt.interrupted(st) or receipt.mode_id != st.mode_id or not receipt.seat
+                or not receipt.before_seq < event.seq <= st.last_seq or not full_snapshot(event)
+                or self._inventory_trail.validated_through != st.last_seq
+                or not _inventory(event, st) or receipt.stale_shop_ack(event)
+                or not st.roster_known or not st.is_rest_phase or st.is_spectating or st.decision_active
+                or st.is_question_round or receipt.gear_overflow or st.overflow_bench or receipt.money != st.money
+                or receipt.level != st.level or receipt.board != st.board_units or receipt.bag != st.equip_bag
+                or receipt.summons != st.summon_board_cells or receipt.equip_entity_ids != st.equip_entity_ids
+                or receipt.board_entity_ids != st.board_entity_ids):
+            return False
+        p = event.payload
+        if (not (p.get("seat") == p.get("my_seat") == st.my_seat)
+                or p.get("view_seat") not in (None, st.my_seat) or p.get("mode_id", st.mode_id) != st.mode_id
+                or p.get("ok") is False or p.get("success") is False or p.get("in_promo_pick") is not st.in_promo_pick
+                or any(p.get(k) for k in ("restored_from_cache", "unknown_ids", "error", "is_battle", "is_ready",
+                                          "is_spectating", "is_decision_phase", "is_question_round", "overflow_bench"))
+                or (event.kind == "action_ack" and (p.get("action") not in ("buy", "receipt")
+                    or p.get("slot", receipt.slot) != receipt.slot))
+                or len(p["bench"]) != 10 or len(p["units"]) != len(st.board_units) + len(st.summon_board_cells)
+                or len(p["equip_bag"]) != len(st.equip_bag)):
+            return False
+        # A second band_bonus page can reuse the same slot. Verify the page and the gain separately.
+        def free_names(cards):
+            if len(cards) != 3 or any(
+                    c.get("kind") != "operator" or type(c.get("price")) is not int or c["price"] != 0
+                    or c.get("uncertain") or c.get("bought") or not isinstance(c.get("name"), str) or not c["name"]
+                    for c in cards):
+                return set()
+            return {c["name"] for c in cards}
+
+        card = receipt.shop.get(receipt.slot)
+        previous = free_names(receipt.shop.values())
+        if (not card or len(previous) != 3 or not st.shop_cards
+                or len(p["shop_cards"]) != len(st.shop_cards)
+                or any(not isinstance(c, dict) or type(c.get("slot")) is not int or not c.get("name")
+                       or type(c.get("price")) is not int
+                       or c["name"] != st.shop_cards.get(c["slot"], {}).get("name") for c in p["shop_cards"])
+                or {c["slot"] for c in p["shop_cards"]} != st.shop_cards.keys()):
+            return False
+        if st.in_promo_pick:
+            current = free_names(p["shop_cards"])
+            if len(current) != 3 or current == previous or current != free_names(st.shop_cards.values()):
+                return False
+        elif not any(c.get("price", 0) > 0 and not c.get("bought") for c in p["shop_cards"]):
+            return False
+        if (len(receipt.bench) != 9 or st.bench_units.keys() != set(range(10))
+                or not receipt.bench.keys() < st.bench_units.keys()
+                or receipt.bench.keys() != receipt.bench_entity_ids.keys()
+                or not all(receipt.bench_entity_ids.values()) or len(set(receipt.bench_entity_ids.values())) != 9
+                or any(st.bench_units[i] != u or st.bench_entity_ids.get(i) != receipt.bench_entity_ids[i]
+                       for i, u in receipt.bench.items())):
+            return False
+        slot, = st.bench_units.keys() - receipt.bench.keys()
+        unit = st.bench_units[slot]
+        uid = receipt.inventory_id(event, "bench", slot, unit)
+        return (uid is not None and uid == st.bench_entity_ids.get(slot)
+                and uid not in receipt.bench_entity_ids.values() and uid not in receipt.board_entity_ids.values()
+                and unit.get("name") == card["name"] and not unit.get("elite") and not unit.get("uncertain")
+                and receipt._purchased_card_changed(st))
+
     def _record_alphaark_receipt(self, choice: Any, receipt: PendingReceipt) -> None:
         """Commit one logical action, even if a second gesture was necessary."""
         raw = getattr(choice, "raw", {}) or {}
         if receipt.kind == "buy":
+            if (receipt.promo and receipt.round and getattr(self.owner, "_alpha_offer_sale_round", None) == receipt.round
+                    and self._offer_slot_refilled(receipt)):
+                self.owner._alpha_offer_sale_round = None
+                self._offer_sale_turn = None
             if hasattr(self.brain, "apply_shadow_action"):
                 self.brain.apply_shadow_action(ACT_BUY_START + receipt.slot)
             if getattr(self.owner, "match_strategy_id", None) == "band_ursus" and not receipt.promo:

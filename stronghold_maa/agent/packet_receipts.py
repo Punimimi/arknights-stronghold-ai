@@ -200,6 +200,10 @@ class PendingReceipt:
         self.auto_sale_attempted = False
         self.aim_sent = False
         self.replacement_closed = False
+        if self.kind == "buy" and self.promo:
+            # 核对免费领取前后的库存，不能把已有装备或召唤物误判为新增。
+            self.summons = getattr(state, "summon_board_cells", {}).copy()
+            self.equip_entity_ids = getattr(state, "equip_entity_ids", {}).copy()
 
     @staticmethod
     def _refresh_entities(state: PacketMatchState) -> tuple:
