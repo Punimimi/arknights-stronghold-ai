@@ -1018,7 +1018,10 @@ class PacketMatchState:
                 before = sum(e.get("name") == "寻呼模块" for e in self.equip_bag.values())
                 after = sum(e.get("name") == "寻呼模块" and e.get("occupied", True) is not False
                             for e in bag)
-                short_offer = before > after or (
+                # 信标消耗目标和道具，弹出两名同阶干员。普通折扣不改变库存。
+                from .packet_wait import beacon_offer
+                beacon = len(cards) == 2 and beacon_offer(self, p)
+                short_offer = beacon or before > after or (
                     self.in_promo_pick and names == {i: c["name"] for i, c in self.shop_cards.items()}
                 )
         self._apply_scalars(p, allow_round_regress=(kind != "battle_result"))
@@ -3135,8 +3138,9 @@ class PacketFastController:
                     if receipt.kind in ("layout", "bench") and probe is None and "units" in data:
                         confirmed_layout = self.state.layout_snapshot()
                     # A partial 306 with only a different card cannot settle a zero-debit roll.
-                    check_effect = full_snapshot(ev) or (
-                        receipt.kind == "refresh" and data.get("source_msg") == 306)
+                    check_effect = (full_snapshot(ev)
+                                    or receipt.kind == "refresh" and data.get("source_msg") == 306
+                                    or receipt.kind == "equip" and receipt.bag.get(receipt.slot, {}).get("name") == "信标")
                     if (check_effect and not original_effect(
                             receipt, ev, self.state, getattr(self.owner, "vision", None))):
                         continue
@@ -5375,7 +5379,10 @@ class PacketFastController:
         """Hold the same step across pipeline re-entry. Never synthesize an ACK from a screenshot."""
         if self._receipt_wait is None:
             self._receipt_wait = ReceiptWait.begin(self.state, receipt, choice)
-            if self._receipt_wait.accept_exhausted_wallet(self._inventory_trail.snapshot, self.state):
+            if self._receipt_wait.accept_beacon_pick(self._inventory_trail.snapshot, self.state):
+                if on_status:
+                    on_status(f"[回执保护] R{self.state.round_num} 信标选人已结束，按本人新库存继续，不重复操作")
+            elif self._receipt_wait.accept_exhausted_wallet(self._inventory_trail.snapshot, self.state):
                 if on_status:
                     on_status(f"[回执保护] R{self.state.round_num} 本人库存已确认 0 金，原购买失效，不重复购买")
             elif self._receipt_wait.accept_superseded_drag(

@@ -107,11 +107,110 @@ def full_snapshot(event: PacketEvent) -> bool:
             and not p.get("incremental"))
 
 
+def _beacon_same_tier(target, candidates):
+    from .stronghold_proto import load_catalog
+    catalog = load_catalog()
+    tiers = {name: catalog.levels[key] for key, name in catalog.names.items() if key in catalog.levels}
+    tier = tiers.get(target.get("name"))
+    return (bool(tier) and not target.get("is_summon") and not target.get("uncertain")
+            and len({c.get("name") for c in candidates}) == len(candidates)
+            and all(tiers.get(c.get("name")) == tier and c.get("tier", tier) == tier
+                    and not any(c.get(k) for k in ("elite", "equips", "equip_items", "is_summon",
+                                                   "is_stand_in", "uncertain")) for c in candidates))
+
+
+def beacon_offer(state, p):
+    """在旧库存被覆盖前核对一件信标和一名干员同时消失。"""
+    if (not state.my_seat or p.get("seat") != state.my_seat or p.get("my_seat") != state.my_seat
+            or p.get("view_seat") not in (None, state.my_seat) or p.get("mode_id") != state.mode_id
+            or p.get("inventory_observed") is not True or p.get("roster_known") is not True
+            or p.get("is_rest_phase") is not True or p.get("money") != state.money
+            or any(p.get(k) for k in ("restored_from_cache", "is_spectating", "unknown_ids", "error",
+                                      "is_ready", "is_battle", "is_decision_phase", "overflow_bench"))):
+        return False
+    gone = state.equip_entity_ids.values()
+    missing = set(gone) - {e.get("entity_id") for e in p["equip_bag"]}
+    if len(missing) != 1 or not any(state.equip_bag[i].get("name") == "信标"
+                                   for i, uid in state.equip_entity_ids.items() if uid in missing):
+        return False
+    old = {uid: rows[i] for rows, ids in ((state.board_units, state.board_entity_ids),
+                                         (state.bench_units, state.bench_entity_ids))
+           for i, uid in ids.items() if i in rows and not rows[i].get("is_summon")}
+    if not all(isinstance(p.get(group), list) for group in ("units", "bench")):
+        return False
+    new = {u.get("entity_id") for u in p["units"] + p["bench"] if isinstance(u, dict) and not u.get("is_summon")}
+    removed = old.keys() - new
+    return (len(removed) == 1 and new < old.keys()
+            and _beacon_same_tier(old[next(iter(removed))], p["shop_cards"]))
+
+
+def _beacon_transition(r, event, state, *, picked):
+    """信标销毁道具和目标。306 等待二选一，354 表示用户已经领完。"""
+    if (not r or r.kind != "equip" or r.bag.get(r.slot, {}).get("name") != "信标"
+            or r.rejected or r.promo or r.gear_overflow or r.interrupted(state)
+            or not event or not full_snapshot(event) or not _inventory(event, state)
+            or not r.before_seq < event.seq == state.last_seq or r.stale_shop_ack(event)
+            or not r.seat or not r.mode_id or r.mode_id != state.mode_id
+            or not state.is_rest_phase or state.is_spectating or state.decision_active
+            or state.is_question_round or state.overflow_bench or not state.roster_known
+            or state.money != r.money or state.level != r.level or r.slot in state.equip_bag):
+        return False
+    p = event.payload
+    if (p.get("seat") != r.seat or p.get("my_seat") != r.seat
+            or p.get("view_seat") not in (None, r.seat) or p.get("mode_id") != r.mode_id
+            or p.get("ok") is False or p.get("success") is False
+            or any(p.get(k) for k in ("unknown_ids", "error", "is_battle", "is_ready", "is_spectating",
+                                      "is_decision_phase", "restored_from_cache", "duplicate_ack"))
+            or not _identified_inventory(event, state)):
+        return False
+    slot = r.recipient
+    board = isinstance(slot, tuple)
+    target = (r.board if board else r.bench).get(slot, {})
+    uid = (r.board_entity_ids if board else r.bench_entity_ids).get(slot)
+    item = r.equip_entity_ids.get(r.slot)
+    if (not uid or not item or not target.get("name") or target.get("is_summon")
+            or target.get("uncertain") or target.get("is_stand_in")
+            or p.get("removed_unbound_item_id", item) != item):
+        return False
+    # Only the original recipient and the consumed item may leave this inventory.
+    for old, ids, now, current, removed in (
+            (r.board, r.board_entity_ids, state.board_units, state.board_entity_ids, slot if board else None),
+            (r.bench, r.bench_entity_ids, state.bench_units, state.bench_entity_ids, None if board else slot),
+            (r.bag, r.equip_entity_ids, state.equip_bag, state.equip_entity_ids, r.slot)):
+        if (old.keys() != ids.keys() or uid in current.values() or item in current.values()
+                or any(k != removed and (now.get(k) != row or current.get(k) != ids[k])
+                       for k, row in old.items())):
+            return False
+    if (len(state.board_units) != len(r.board) - int(board)
+            or len(state.bench_units) != len(r.bench) - int(not board) + int(picked)
+            or len(state.equip_bag) != len(r.bag) - 1
+            or len(p["shop_cards"]) != len(state.shop_cards)):
+        return False
+    if not picked:
+        return (p.get("source_msg") == 306 and state.in_promo_pick
+                and state.shop_cards.keys() == {4, 5}
+                and _beacon_same_tier(target, p["shop_cards"])
+                and all(c.get("kind") == "operator" and c.get("price") == 0 and c.get("name")
+                        and not any(c.get(k) for k in ("uncertain", "bought", "locked"))
+                        for c in p["shop_cards"]))
+    old_slots = r.bench.keys() - {slot}
+    new_slots = state.bench_units.keys() - old_slots
+    return (p.get("source_msg") == 354 and p.get("action") == "buy"
+            and not state.in_promo_pick and p.get("in_promo_pick") is False
+            and len(new_slots) == 1 and _beacon_same_tier(target, [state.bench_units[next(iter(new_slots))]])
+            and all(isinstance(c, dict) and type(c.get("price")) is int and c["price"] >= 0
+                    and not c.get("uncertain") for c in p["shop_cards"])
+            and any(c["price"] > 0 and not c.get("bought") for c in p["shop_cards"])
+            and state.shop_cards == r.shop)
+
+
 def original_effect(r: PendingReceipt, event: PacketEvent, state: PacketMatchState, vision=None) -> bool:
     """Use the same evidence for both a prompt reply and a late one."""
     if r.kind == "refresh":
         return _refresh_settled(r, event, state)
     if r.kind == "equip":
+        if r.bag.get(r.slot, {}).get("name") == "信标":
+            return _beacon_transition(r, event, state, picked=False)
         return equip_arrived(r, state, vision)
     return True
 
@@ -459,6 +558,13 @@ class ReceiptWait:
         return cls((state.match_epoch, state.round_num, state.my_seat), state.mode_id,
                    state.last_seq, receipt, choice, ack_floor=getattr(state, "shop_ack_seq", 0))
 
+    def accept_beacon_pick(self, event, state) -> bool:
+        if (not self.require_next_turn and event and event.seq == self.after_seq
+                and _beacon_transition(self.receipt, event, state, picked=True)):
+            self.resynced = True
+            return True
+        return False
+
     def accept_exhausted_wallet(self, event, state) -> bool:
         """A complete post-input inventory may have arrived before the timeout.
 
@@ -588,6 +694,8 @@ class ReceiptWait:
             self.confirmed = event.kind == "round_sync"
             return
         if r.interrupted(state) or (r.rejected and not (r.kind == "refresh" and r.refresh_retry_sent)):
+            return
+        if self.accept_beacon_pick(event, state):
             return
         self.confirmed = r.matches(event, state) and original_effect(r, event, state, vision)
         if self.accept_superseded_drag(event, state):
