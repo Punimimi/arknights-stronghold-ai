@@ -358,3 +358,105 @@ def test_after_selling_exactly_once_rerank_only_same_offer(packet_game, case):
     else:
         assert result["packet_wait"]
     g.actor.click_ready.assert_not_called()
+
+
+def _manual_pager_wait(game, *, single=False, pending=False, choice=None):
+    pf = game.pf
+    mode = "mode_single_20" if single else "mode_multi_abyss"
+    shared = dict(mode_id=mode, round_num=15, level=5, shop_capacity=6, shop_expanded=True,
+                  in_promo_pick=False, units=[dict(name="陨星", col=2, row=0, elite=False,
+                                                   equip_items=[], entity_id=101)])
+    cards = [dict(slot=0, name="寻呼模块", kind="equipment", price=4),
+             dict(slot=2, name="寒檀", kind="operator", price=3),
+             dict(slot=4, name="拜松", kind="operator", price=2)]
+    bench = [dict(slot=1, name="慕斯", entity_id=102, elite=False, equip_items=[])]
+    start = inventory(10, balance=3, bench=bench, shop_cards=cards, **shared)
+    sale = inventory(11, balance=4, shop_cards=cards, **shared)
+    bag = [dict(slot=0, name="寻呼模块", entity_id=103, elite=False)]
+    buy = inventory(12, balance=0, shop_cards=cards[1:], equip_bag=bag, source_msg=354,
+                    ack_seq=8, action="buy", replace_shop=True, incremental=False, **shared)
+    pf._consume_events([start])
+    pf.state.shop_ack_seq = 7
+    pf.brain.record = Mock()
+    pf.brain.apply_shadow_action = Mock()
+    receipt = PendingReceipt(pf.state, "equip", slot=4, recipient=1) if pending else None
+    pf._guard_wait("inventory", None, receipt=receipt, choice=choice)
+    return pf, sale, replace(buy, kind="action_ack")
+
+
+@pytest.mark.parametrize("order", ["same_batch", "two_batches", "buy_only", "sale_only"])
+def test_manual_purchase_supersedes_sale_without_crediting_or_replaying_a_choice(packet_game, order):
+    pf, sale, buy = _manual_pager_wait(packet_game)
+    wait = pf._receipt_wait
+    if order == "same_batch":
+        pf._consume_events([sale, buy])
+    else:
+        if order != "buy_only":
+            pf._consume_events([sale])
+            assert wait.confirmed and not wait.resynced and pf.state.money == 4
+        if order != "sale_only":
+            pf._consume_events([buy])
+    assert wait.confirmed == (order == "sale_only")
+    assert wait.resynced == (order != "sale_only")
+    if order != "sale_only":
+        assert pf.state.money == 0 and pf.state.equip_bag[0]["name"] == "寻呼模块"
+        assert set(pf.state.shop_cards) == {2, 4}
+    packet_game.control["paused"] = True
+    assert pf._still_waiting(None)
+    packet_game.control["paused"] = False
+    packet_game.control["pending_commands"] = ["manual"]
+    assert pf._still_waiting(None)
+    packet_game.control["pending_commands"] = []
+    assert not pf._still_waiting(None) and pf._receipt_wait is None
+    assert not pf.trace.actions_executed
+    pf.brain.record.assert_not_called()
+    pf.brain.apply_shadow_action.assert_not_called()
+    assert not pf.actor.method_calls
+
+
+@pytest.mark.parametrize("patch", [
+    dict(seat=1), dict(my_seat=1), dict(view_seat=1), dict(mode_id=None), dict(round_num=14),
+    dict(ack_seq=7), dict(ack_seq=True), dict(action="receipt"), dict(action="refresh"),
+    dict(incremental=True), dict(replace_shop=False), dict(restored_from_cache=True),
+    dict(inventory_observed=False), dict(duplicate_ack=True), dict(ok=False), dict(success=False),
+    dict(roster_known=False), dict(is_decision_phase=True), dict(in_promo_pick=True),
+    dict(is_battle=True), dict(is_ready=True), dict(is_spectating=True), dict(unknown_ids=[42]),
+    dict(shop_expanded=False), dict(frozen=None), dict(error="failed"), dict(shop_cards=[]),
+])
+def test_ineligible_manual_purchase_cannot_resume_the_turn(packet_game, patch):
+    pf, _, buy = _manual_pager_wait(packet_game)
+    buy.payload.update(patch)
+    pf._consume_events([buy])
+    assert pf._still_waiting(None)
+    assert not pf._receipt_wait.confirmed and not pf._receipt_wait.resynced
+    pf.brain.record.assert_not_called()
+    assert not pf.actor.method_calls
+
+
+@pytest.mark.parametrize("case", [
+    "pending", "choice", "next_turn", "single", "missing_id", "duplicate_unit",
+    "duplicate_slot", "unknown_kind", "uncertain", "bad_price", "later_incomplete",
+])
+def test_manual_inventory_cannot_replace_a_pending_action_or_bypass_identity_checks(packet_game, case):
+    pf, _, buy = _manual_pager_wait(packet_game, pending=case == "pending", single=case == "single",
+                                    choice=Obj(raw={}) if case == "choice" else None)
+    p = buy.payload
+    if case == "next_turn":
+        pf._receipt_wait.require_next_turn = True
+    elif case == "missing_id":
+        p["equip_bag"][0].pop("entity_id")
+    elif case == "duplicate_unit":
+        p["units"].append(p["units"][0])
+    elif case == "duplicate_slot":
+        p["shop_cards"].append(p["shop_cards"][0])
+    elif case in ("unknown_kind", "uncertain", "bad_price"):
+        p["shop_cards"][0].update({"unknown_kind": dict(kind="unknown"), "uncertain": dict(uncertain=True),
+                                   "bad_price": dict(price=None)}[case])
+    pf._consume_events([buy])
+    if case == "later_incomplete":
+        assert pf._receipt_wait.resynced
+        pf._consume_events([replace(buy, seq=13, payload=dict(p, ack_seq=9, inventory_observed=False))])
+    assert pf._still_waiting(None)
+    assert not pf._receipt_wait.confirmed and not pf._receipt_wait.resynced
+    pf.brain.record.assert_not_called()
+    assert not pf.actor.method_calls

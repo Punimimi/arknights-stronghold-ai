@@ -216,11 +216,10 @@ def _known_cards(p, state) -> bool:
     return True
 
 
-def _superseded_shop_request(r, event, state) -> bool:
-    """A new personal ledger can invalidate an old request without proving its success."""
+def _current_shop_inventory(event, state, mode) -> bool:
+    """Validate the latest replacement ledger, including partially sold shelves."""
     p = event.payload
-    if (r is None or r.kind not in ("buy", "refresh", "upgrade", "freeze") or r.promo
-            or not r.mode_id or p.get("mode_id") != r.mode_id or state.in_promo_pick
+    if (not mode or p.get("mode_id") != mode or state.in_promo_pick
             or p.get("in_promo_pick") is not False or state.is_question_round
             # 306 carries the inventory but omits the client drawer position.
             or p.get("shop_expanded") is False or p.get("frozen") is not state.frozen
@@ -230,8 +229,15 @@ def _superseded_shop_request(r, event, state) -> bool:
         return False
     # Purchased cards may be absent. Validate every remaining slot and every entity,
     # including the raw list lengths so normalization cannot hide duplicates.
-    if not _identified_inventory(event, state) or not _known_cards(p, state):
+    return _identified_inventory(event, state) and _known_cards(p, state)
+
+
+def _superseded_shop_request(r, event, state) -> bool:
+    """A new personal ledger can invalidate an old request without proving its success."""
+    if (r is None or r.kind not in ("buy", "refresh", "upgrade", "freeze") or r.promo
+            or not _current_shop_inventory(event, state, r.mode_id)):
         return False
+    p = event.payload
     if r.kind == "buy":
         old = r.shop.get(r.slot, {})
         price = old.get("price")
@@ -584,8 +590,16 @@ class ReceiptWait:
         if not _inventory(event, state):
             return
         if r is None:
-            # No input was sent. A new complete snapshot is sufficient for a fresh decision.
+            # A manual purchase may immediately follow a sale. Its newer 354
+            # supersedes the 306, but never commits a model action.
             self.confirmed = event.kind == "round_sync"
+            if (not self.confirmed and self.choice is None and state.is_coop_mode and state.is_rest_phase
+                    and p.get("action") == "buy" and p["ack_seq"] > self.ack_floor
+                    and p.get("shop_expanded") is True and _current_shop_inventory(event, state, self.mode)):
+                self.resynced = all(
+                    c.get("kind") in ("operator", "equipment")
+                    and all(state.shop_cards[c["slot"]].get(k) == c[k] for k in ("price", "kind"))
+                    for c in p["shop_cards"])
             return
         if r.interrupted(state) or (r.rejected and not (r.kind == "refresh" and r.refresh_retry_sent)):
             return
