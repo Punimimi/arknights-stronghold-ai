@@ -1145,6 +1145,11 @@ def run_task(
         if use_node:
             core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
+        if use_hybrid_packet_auto:
+            # 连开任务可能一直不退出。定期回到 Python 主线程处理 Ctrl+C。
+            # invalid 也要退出轮询，仍由框架的 wait 和 succeeded 确认结果。
+            while (status := job.status).pending or status.running:
+                time.sleep(0.25)
         job.wait()
         if not job.succeeded and not getattr(core, "loop_stop_requested", False):
             print("❌ 实机任务未正常完成，请查看框架日志。", flush=True)
