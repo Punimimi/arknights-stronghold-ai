@@ -253,3 +253,170 @@ def test_coop_incomplete_economy_is_not_a_ready_decision(game, reason):
     result = game.run(max_actions_per_round=1 if reason=="action_limit" else 4)
     assert not result["ready_clicked"] and result["observe_aborted"]
     game.actor.click_ready.assert_not_called()
+
+
+def _personal_shelf(game, *, action=False, gear=False):
+    from agent.packet_wait import complete_shop_inventory
+
+    cards = [dict(slot=i, kind="operator", name=name, price=1)
+             for i, name in enumerate(("陨星", "角峰", "至简", "真理"), start=2)]
+    if gear:
+        cards[2].update(kind="equipment", name="盟约之币")
+    data = dict(seat=2, my_seat=2, mode_id="mode_multi_abyss", round_num=8, level=1, money=4,
+                source_msg=306, inventory_observed=True, roster_known=True, shop_capacity=4,
+                frozen=False, shop_expanded=True, is_rest_phase=True, shop_cards=cards,
+                units=[dict(col=2, row=0, name="陨星", entity_id=101, elite=False, is_stand_in=False,
+                            equip_items=[])], equip_bag=[], bench=[])
+    if action:
+        data.update(source_msg=354, action="refresh", ack_seq=7, replace_shop=True, incremental=False)
+    game.pf._consume_events([PacketEvent(10, 1, "action_ack" if action else "round_sync", data)])
+    state = game.pf.state
+    snapshot = game.pf._inventory_trail.snapshot
+    assert complete_shop_inventory(snapshot, state)
+    game.screen = state.to_live_screen_state()
+    game.vis.read_state.return_value = game.screen
+    game.screen.shop_cards[4].price = None
+    game.brain.decide.side_effect = [
+        AlphaArkPriceMismatch(4, cards[2]["name"], 1, 0), Obj(kind="end", label="done"),
+    ]
+    return snapshot
+
+
+@pytest.mark.parametrize("case", ["operator", "equipment", "after_refresh", "one_missing"])
+def test_missing_tag_blocks_only_the_disputed_slot_on_a_current_personal_shelf(game, case):
+    from agent.packet_fast import ACT_BUY_START
+
+    snapshot = _personal_shelf(game, action=case == "after_refresh", gear=case == "equipment")
+    if case == "one_missing":
+        def second_tag(*args, **kwargs):
+            game.screen.shop_cards[4].price = 1 if game.vis.read_state.call_count == 2 else None
+            return game.screen
+        game.vis.read_state.side_effect = second_tag
+    result = game.run(auto_ready=False)
+    assert not result["observe_aborted"] and not result["ready_clicked"]
+    assert game.pf.trace.ocr_calls == 2
+    assert game.brain.decide.call_count == 2
+    assert set(game.brain.decide.call_args.kwargs["blocked"]) == {ACT_BUY_START + 4}
+    assert not game.pf._receipt_wait and game.pf._inventory_trail.snapshot is snapshot
+    assert game.pf.state.shop_cards[4]["price"] == 1 and game.pf.state.money == 4
+    assert game.pf.trace.actions_executed == 0 and not game.actor.click_ready.called
+    game.actor.refresh_shop.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", [
+    "battle", "ready", "round", "money", "promo", "detail", "facing", "sold", "card", "kind",
+    "weak", "uncertain", "conflicting_price", "missing_card", "no_frame", "other_seat", "view",
+    "changed_seq", "duplicate", "cache", "failed", "price", "partial", "repeated", "missing_bench",
+    "missing_id", "single", "unknown_board", "paused", "manual", "force_off", "new_snapshot",
+])
+def test_complete_shelf_cannot_override_a_contradiction_or_takeover(game, fault):
+    from dataclasses import replace
+
+    snapshot = _personal_shelf(game)
+    data = snapshot.payload
+    state, screen = game.pf.state, game.screen
+    card = screen.shop_cards[4]
+    if fault in ("battle", "ready", "round", "money", "promo"):
+        screen.is_battle = fault == "battle"
+        screen.is_ready = fault == "ready"
+        screen.in_promo_pick = fault == "promo"
+        screen.round_num += int(fault == "round")
+        screen.money += int(fault == "money")
+    elif fault == "detail":
+        game.vis.has_detail_panel.return_value = True
+    elif fault == "facing":
+        game.vis.has_facing_prompt.return_value = True
+    elif fault == "sold":
+        card.bought = True
+    elif fault == "card":
+        card.name = "真理"
+    elif fault == "kind":
+        card.kind = "equipment"
+    elif fault == "weak":
+        card.confidence = 0.4
+    elif fault == "uncertain":
+        card.uncertain = True
+    elif fault == "conflicting_price":
+        card.price = 2
+    elif fault == "missing_card":
+        del screen.shop_cards[4]
+    elif fault == "no_frame":
+        game.actor.ctrl.post_screencap.return_value.wait.return_value.succeeded = False
+    elif fault in ("other_seat", "view", "duplicate", "cache", "failed"):
+        data.update({"other_seat": dict(my_seat=1), "view": dict(view_seat=1), "duplicate": dict(duplicate_ack=True),
+                     "cache": dict(restored_from_cache=True), "failed": dict(success=False)}[fault])
+    elif fault == "changed_seq":
+        state.last_seq += 1
+    elif fault == "price":
+        data["shop_cards"][2]["price"] += 1
+    elif fault == "partial":
+        data["shop_cards"].pop()
+    elif fault == "repeated":
+        data["shop_cards"][0]["slot"] = 3
+    elif fault == "missing_bench":
+        data.pop("bench")
+    elif fault == "missing_id":
+        data["units"][0].pop("entity_id")
+    elif fault == "single":
+        state.mode_id = data["mode_id"] = "mode_single_abyss"
+    elif fault == "unknown_board":
+        game.seat.unknown_board = [(1, 2)]
+    else:
+        def intervene(*args, **kwargs):
+            if game.vis.read_state.call_count == 2:
+                if fault == "new_snapshot":
+                    game.pf._inventory_trail.snapshot = replace(snapshot)
+                else:
+                    game.control.update({"paused": dict(paused=True), "manual": dict(pending_commands=["manual"]),
+                                         "force_off": dict(force_continue=False)}[fault])
+            return screen
+        game.vis.read_state.side_effect = intervene
+    result = game.run()
+    assert result["observe_aborted"] and not result["ready_clicked"]
+    assert game.brain.decide.call_count == 1 and not game.pf._held_shop_actions
+    game.actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("quick,full,problem", [
+    (False, False, None), (False, True, None), (True, False, None), (None, False, None),
+    (False, False, "money"), (False, False, "round"), (False, False, "layout"),
+])
+def test_closed_drawer_requires_both_detectors_and_matching_rest_view(game, quick, full, problem):
+    _personal_shelf(game)
+    game.vis.is_rest_ui_ready_fast.return_value = (True, quick)
+    game.screen.shop_expanded = full
+    game.screen.shop_cards.clear()
+    if problem == "money":
+        game.screen.money += 1
+    elif problem == "round":
+        game.screen.round_num += 1
+    elif problem == "layout":
+        game.screen.shop_layout_conflict = "moving"
+    result = game.run(auto_ready=False)
+    safe = quick is full is False and not problem
+    assert result["observe_aborted"] is not safe
+    assert game.brain.decide.call_count == 1 + int(safe)
+    game.actor.click_ready.assert_not_called()
+
+
+@pytest.mark.parametrize("expected,label,token,score,accepted", [
+    (15, "回合", "??", .98, True), (15, "回合", "？？", .99, True),
+    (15, "回合", "?", .99, False), (15, "回合", "??", .94, False),
+    (15, "合", "??", .99, False), (15, "回合", "15", .99, False),
+    (8, "回合", "??", .99, False), (8, "回合", "8", .99, True),
+    (8, "回合", "18", .99, False),
+])
+def test_closure_hidden_price_needs_the_complete_round_badge(game, expected, label, token, score, accepted):
+    from agent.packet_ocr_review import read_shop_price
+
+    _personal_shelf(game)
+    game.screen.theme, game.screen.round_num = "closure", None
+    game.vis.geo.resolve_viewport.return_value = (0, 0, 1280, 720)
+    game.vis._run_ocr.return_value = [
+        Obj(text=label, x=15, w=85, cx=58, cy=50, score=.99),
+        Obj(text=token, x=120, w=68, cx=154, cy=50, score=score),
+    ]
+    result = read_shop_price(owner=game.pf.owner, actor=game.actor, context=game.pf._receipt_context,
+                             trace=game.pf.trace, round_num=expected, money=4, slot=4,
+                             kind="operator", name="至简")
+    assert result == ("unpriced" if accepted else None)

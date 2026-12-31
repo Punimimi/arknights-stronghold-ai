@@ -569,26 +569,55 @@ def read_shop_observation(r: PendingReceipt, *, owner: Any, actor: Any, context:
 
 
 def read_shop_price(*, owner: Any, actor: Any, context: Any, trace: PacketFastTrace,
-                    round_num: int, money: int, slot: int, kind: str, name: str) -> int | None:
-    """Read an unselected slot from a fresh shop frame. No taps and no writes to the ledger."""
+                    round_num: int, money: int, slot: int, kind: str, name: str) -> int | str | None:
+    """Only a verified rest view can report 'unpriced'. None means the view is unsafe."""
     vis = owner.vision
     job = actor.ctrl.post_screencap().wait()
     img = job.get() if job.succeeded else None
-    if (img is None or not img.size or img.shape[:2] != (actor.h, actor.w)
-            or vis.has_detail_panel(img) or vis.is_rest_ui_ready_fast(img, k=actor.k) != (True, True)):
+    if img is None or not img.size or img.shape[:2] != (actor.h, actor.w) or vis.has_detail_panel(img):
+        return None
+    ready, expanded = vis.is_rest_ui_ready_fast(img, k=actor.k)
+    if ready is not True or type(expanded) is not bool:
         return None
     trace.ocr_calls += 1
     with vis.same_frame_ocr(context, img):
         screen = vis.read_state(context, img, read_shop=True, k=actor.k, read_covenants=False)
-        if (not screen.is_rest_phase or not screen.shop_expanded or screen.is_battle or screen.is_ready
-                or screen.in_promo_pick or screen.round_num != round_num or screen.money != money
+        seen_round = screen.round_num
+        if seen_round is None and screen.theme == "closure" and not screen.is_question_round:
+            # Check only the expected badge. The adjacent durability is also a small integer.
+            import cv2
+            from .geometry import PixelRect
+
+            vx, vy, vw, vh = vis.geo.resolve_viewport(actor.w, actor.h)
+            badge = img[vy + round(9*vh/540):vy + round(34*vh/540),
+                        vx + round(344*vw/960):vx + round(405*vw/960)]
+            if not badge.size:
+                return None
+            zoom = cv2.resize(badge, (244, 100), interpolation=cv2.INTER_CUBIC)
+            boxes = sorted(vis._run_ocr(context, zoom, PixelRect(0, 0, 244, 100)), key=lambda b: b.x)
+            if len(boxes) == 2:
+                label, digit = boxes
+                value = digit.text.strip()
+                if (label.text.strip() == "回合" and min(label.score, digit.score) >= .95
+                        and 20 <= label.cx <= 95 and 130 <= digit.cx <= 190
+                        and abs(label.cy - digit.cy) <= 12 and -5 <= digit.x - label.x - label.w <= 42
+                        and ((1 <= round_num < 15 and value == str(round_num))
+                             or (round_num == 15 and value in ("??", "？？")))):
+                    seen_round = round_num
+        if (not screen.is_rest_phase or screen.shop_expanded is not expanded or screen.is_battle or screen.is_ready
+                or screen.in_promo_pick or seen_round != round_num or screen.money != money
+                or screen.shop_layout_conflict or (screen.is_question_round and round_num != 15)
                 or slot in screen.uncertain_shop_slots or slot in screen.sold_shop_slots
                 or vis.has_facing_prompt(context, img, include_sell=True)):
             return None
+        if not expanded:
+            return "unpriced"
         card = screen.shop_cards.get(slot)
         if (card is None or card.bought or card.uncertain or card.confidence < 0.85
                 or (card.slot, card.kind, card.name) != (slot, kind, name)):
             return None
+        if card.price is None:
+            return "unpriced"
         return card.price if type(card.price) is int and card.price >= 0 else None
 
 

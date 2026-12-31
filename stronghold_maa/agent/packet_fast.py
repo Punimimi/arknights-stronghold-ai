@@ -4881,7 +4881,24 @@ class PacketFastController:
                 return None
             return rec.get("price")
 
+        # No input was issued. A current personal shelf can exclude one slot
+        # even when the drawer hides its price. It never authorizes payment.
+        inventory = self._inventory_trail.snapshot
+
+        def unchanged_quote():
+            state = self.state
+            if (not state.is_coop_mode or not inventory or inventory is not self._inventory_trail.snapshot
+                    or self._receipt_wait is not None or self._pending_move is not None
+                    or state.is_spectating or state.decision_active or not state.roster_known
+                    or not self._force_continue_enabled() or not complete_shop_inventory(inventory, state)
+                    or inventory.payload.get("duplicate_ack") or card.kind not in ("operator", "equipment")):
+                return False
+            return any((c["slot"], c.get("kind"), c["name"], c["price"])
+                       == (exc.slot, card.kind, card.name, exc.observed)
+                       for c in inventory.payload["shop_cards"])
+
         conflicts = 0
+        missing_tags = 0
         for attempt in (1, 2):
             if on_status:
                 on_status(f"[抓包卡价复核] R{st.round_num} #{exc.slot}「{card.name}」"
@@ -4890,7 +4907,8 @@ class PacketFastController:
                 time.sleep(0.15)
             elif stop_event.wait(0.15):
                 return None
-            if current_price() not in (exc.observed, exc.expected):
+            first = current_price()
+            if first not in (exc.observed, exc.expected):
                 return None
             price = read_shop_price(
                 owner=self.owner, actor=self.actor, context=self._receipt_context, trace=self.trace,
@@ -4903,9 +4921,14 @@ class PacketFastController:
                 return "retry"
             if price == latest == exc.observed:
                 conflicts += 1
+            elif price == "unpriced" and first == latest == exc.observed and unchanged_quote():
+                missing_tags += 1
         # A persistent discount conflict is safe to skip only on a populated, known board.
-        if (conflicts == 2 and self._read_manual_control_safe().get("force_continue")
+        if (conflicts + missing_tags == 2 and (not missing_tags or unchanged_quote())
+                and self._read_manual_control_safe().get("force_continue")
                 and self.state.board_units and all(unit.get("name") for unit in self.state.board_units.values())):
+            if missing_tags and on_status:
+                on_status(f"[抓包卡价复核] 本人完整货架报价未变，排除冲突格 #{exc.slot}，未发起购买")
             return "finish"
         return None
 
