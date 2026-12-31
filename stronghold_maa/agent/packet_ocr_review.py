@@ -424,7 +424,7 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
     h, w = img.shape[:2]
     _update_viewport_preserving_layout(geo, img)
     k = classic_shop.panel_scale(img, geo)
-    closure = (not k and not r.promo and kind == "operator"
+    closure = (not k and kind == "operator"
                and vis.detect_shop_theme(img, default="") == "closure")
     if closure:
         # 扫描整备区会按详情帧重算布局，只在本次识别副本里更新镜头。
@@ -449,9 +449,23 @@ def pending_buy_button(r: PendingReceipt, *, owner: Any, actor: Any, context: An
             # 选中后原卡名被按钮覆盖。用可露希尔本数和原槽价签核实详情标题对应的交易。
             screen = vis.read_state(context, img, k=k, read_shop=True, read_covenants=False, read_hp=False,
                                     preserve_camera=True)
-            if (screen.level != r.level or screen.in_promo_pick or screen.is_ready or screen.is_battle
-                    or screen.shop_layout_conflict or not screen.shop_expanded
-                    or vis.closure_review_prices(context, img, k, [r.slot]).get(r.slot) != price):
+            if (screen.level != r.level or screen.is_ready or screen.is_battle
+                    or screen.shop_layout_conflict or not screen.shop_expanded):
+                return None
+            if r.promo:
+                # 选择后原槽卡名被确认按钮覆盖。另两格须与本次免费选项逐一吻合。
+                if (any(c.get("uncertain") or c.get("locked") for c in live.values())
+                        or vis._closure_free_slots(img, k) != {3, 4, 5}
+                        or set(screen.sold_shop_slots) != {0, 1, 2}
+                        or set(screen.shop_cards) != {3, 4, 5} - {r.slot}
+                        or set(screen.uncertain_shop_slots) - {r.slot}):
+                    return None
+                if any(c.kind != "operator" or c.name != live[i]["name"] or c.confidence < .90
+                       or c.uncertain or c.bought or c.price not in (None, 0)
+                       for i, c in screen.shop_cards.items()):
+                    return None
+            elif (screen.in_promo_pick
+                  or vis.closure_review_prices(context, img, k, [r.slot]).get(r.slot) != price):
                 return None
         else:
             _, vy, vw, vh = geo.resolve_viewport(w, h)
