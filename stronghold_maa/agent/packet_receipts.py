@@ -336,7 +336,7 @@ class PendingReceipt:
         before = self.board_entity_ids | self.bench_entity_ids
         after = state.board_entity_ids | state.bench_entity_ids
         owners = {uid: self.board.get(cell, {}).get("name") for cell, uid in self.board_entity_ids.items()}
-        if (old.keys() != before.keys() or new.keys() != after.keys() or not new.keys() < old.keys()
+        if (old.keys() != before.keys() or new.keys() != after.keys() or len(new) != len(old) - 1
                 or len(set(self.bench_entity_ids.values())) != len(self.bench)
                 or any(uid in owners and not _owner_summon(self.bench.get(i, {}), uid, owners[uid])
                        for i, uid in self.bench_entity_ids.items())
@@ -344,11 +344,17 @@ class PendingReceipt:
                 or operator_ids(state.bench_units, state.bench_entity_ids,
                                 state.board_units, state.board_entity_ids) is None):
             return False
-        changed = [pos for pos in new if before[pos] != after[pos]]
+        changed = [pos for pos in new if before.get(pos) != after[pos]]
         if len(changed) != 1:
             return False
         pos = changed[0]
-        removed = (old.keys() - new.keys()) | {pos}
+        removed = old.keys() - new.keys()
+        if pos in old:
+            removed.add(pos)
+        elif (type(pos) is not int or not 0 <= pos < 10
+              or any(i not in self.bench for i in removed)):
+            # 两张整备卡可在第三张刚买入的空格合成。场上换位不属于这种回执。
+            return False
         consumed = {before[i] for i in removed}
         group = "units" if isinstance(pos, tuple) else "bench"
 

@@ -202,3 +202,93 @@ def test_without_promotion_only_the_requested_slot_can_disappear(consumed):
                          shop_cards=[c for c in before.payload["shop_cards"] if c["slot"] != consumed])
     after.payload["bench"].append(dict(slot=9, name="陨星", entity_id=205, elite=False, equip_items=[]))
     assert _confirmed(*_mapped(before, after)) == (consumed == 3)
+
+
+def _open_slot_merge(action="buy"):
+    before, after = _purchase(action, on_bench=True)
+    a, b = before.payload, after.payload
+    for p in (a, b):
+        p.update(round_num=14, level=5)
+        p["bench"][1]["slot"] = 7
+        p["equip_bag"] = [dict(slot=0, name="盟约之币", entity_id=301)]
+    a["units"].pop(0)
+    a["bench"][0].update(slot=2, name="真理")
+    a["bench"].append(dict(a["bench"][0], slot=3, entity_id=101))
+    a["shop_cards"] = [dict(slot=i, name="真理", kind="operator", price=1, is_stand_in=False)
+                       for i in (2, 3)]
+    a["money"], b["money"] = 8, 7
+    b["bench"][0].update(slot=8, name="真理")
+    return before, after
+
+
+@pytest.mark.parametrize("action", ["buy", "receipt"])
+def test_bench_merge_into_a_third_open_slot_confirms_without_retry(game, action):
+    before, after = _mapped(*_open_slot_merge(action))
+    pf = game.pf
+    pf._consume_events([before])
+    pf.state.shop_ack_seq = 20
+    pending = PendingReceipt(pf.state, "buy", slot=3)
+    assert 8 not in pf.state.bench_units
+    game.batches[:] = [[after]]
+    assert pf._wait_ack_with_retry(
+        before.seq, "购买真理", game.retry, retries=1, receipt=pending,
+        stop_event=game.stop, on_status=game.log.append, pause_on_timeout=True,
+    ) == (True, False)
+    assert pf.state.money == 7 and pf.state.in_promo_pick and pf.trace.ack_timeouts == 0
+    assert pf.state.bench_entity_ids == {7: 104, 8: 201}
+    assert pf.state.bench_units[8]["elite"]
+    game.retry.assert_not_called()
+    game.actor.ctrl.post_screencap.assert_not_called()
+    game.owner._pause_control.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "late", "from_board", "both_board", "new_board_cell", "extra_move", "missing_unit",
+    "reused_id", "missing_id", "unequal_price", "no_debit", "wrong_seat", "wrong_slot",
+    "stale", "cache", "plain", "other_name", "gear", "bag_replaced", "short", "duplicate",
+    "other_copy", "out_of_range",
+])
+def test_late_open_slot_merge_requires_both_sources_and_destination_on_bench(case):
+    before, after = _open_slot_merge()
+    a, b = before.payload, after.payload
+    if case in ("from_board", "both_board"):
+        for col in range(2 if case == "both_board" else 1):
+            unit = a["bench"].pop(-1 if col == 0 else 0)
+            unit.pop("slot")
+            a["units"].append(dict(unit, col=col, row=1))
+    elif case == "new_board_cell":
+        unit = b["bench"].pop(0)
+        unit.pop("slot")
+        b["units"].append(dict(unit, col=0, row=1))
+    elif case == "extra_move":
+        b["bench"][1]["slot"] = 6
+    elif case == "missing_unit":
+        b["units"].clear()
+    elif case == "missing_id":
+        b["bench"][0].pop("entity_id")
+    elif case == "unequal_price":
+        a["shop_cards"][0]["price"] = 2
+    elif case == "other_copy":
+        a["bench"][0]["name"] = "灰喉"
+    elif case == "bag_replaced":
+        b["equip_bag"][0]["entity_id"] = 302
+    elif case == "short":
+        b["shop_cards"].pop()
+    elif case == "duplicate":
+        b["shop_cards"][0]["name"] = b["shop_cards"][1]["name"]
+    elif case in ("no_debit", "wrong_seat", "wrong_slot", "stale", "cache"):
+        b.update({"no_debit": dict(money=8), "wrong_seat": dict(seat=1), "wrong_slot": dict(slot=2),
+                  "stale": dict(ack_seq=20), "cache": dict(restored_from_cache=True)}[case])
+    elif case != "late":
+        b["bench"][0].update({"reused_id": dict(entity_id=101), "plain": dict(elite=False),
+                              "other_name": dict(name="灰喉"), "out_of_range": dict(slot=10),
+                              "gear": dict(equip_items=[dict(name="盟约之币")])}[case])
+    before, after = _mapped(before, after)
+    state = PacketMatchState()
+    state.apply_event(before)
+    state.shop_ack_seq = 20
+    pending = PendingReceipt(state, "buy", slot=3)
+    wait = ReceiptWait.begin(state, pending)
+    state.apply_event(after)
+    wait.observe(after, state)
+    assert wait.confirmed == pending.matches(after, state) == (case == "late")
