@@ -1845,6 +1845,8 @@ class AlphaArkTurn(ShopActionVerifier):
                 return
         # 严格在干员最终摆位/换位彻底完成后、就绪前最后一步执行待部署区召唤物免费部署
         dep_sum_cnt = self._deploy_live_bench_summons()
+        if dep_sum_cnt > 0:
+            self._pre_ready_shop_verified = False
 
         # 确认准备前强制要求：必须在商店展开状态下完成一次识别，核实是否还需要继续操作
         prep = self.coop_prep
@@ -1860,6 +1862,7 @@ class AlphaArkTurn(ShopActionVerifier):
             and not getattr(self.actor, "dry_run", False)
         ):
             shop_vis_open = False
+            self._wait_blocker = ""
             try:
                 shop_vis_open = self.current(wait_expand=True) is not None
             except _RestPhaseEnded:
@@ -1867,7 +1870,13 @@ class AlphaArkTurn(ShopActionVerifier):
                 self.ended = True
                 return
             except AlphaArkError:
-                shop_vis_open = False
+                # 回合/晋升弹窗等阶段异常时禁止盲发 ensure_shop_open(False) 误切按钮，直接回退重扫
+                self._pre_ready_shop_verified = True
+                self._pre_ready_shop_rechecks += 1
+                self._layout_review_pending = True
+                self._snapshot("AlphaArk · 准备前阶段变更复核")
+                return
+            blocker = str(getattr(self, "_wait_blocker", "") or "")
             need_rescan = (
                 (not shop_vis_open)
                 or (not bool(getattr(self.st, "shop_expanded", True)))
@@ -1876,8 +1885,14 @@ class AlphaArkTurn(ShopActionVerifier):
             )
             self._pre_ready_shop_verified = True
             if need_rescan:
-                if not shop_vis_open and hasattr(self.actor, "ensure_shop_open"):
-                    self.actor.ensure_shop_open(False)
+                if not shop_vis_open:
+                    if blocker == "detail_panel":
+                        if hasattr(self.actor, "dismiss_detail_safe"):
+                            self.actor.dismiss_detail_safe(shop_expanded=True)
+                        elif hasattr(self.actor, "dismiss_detail"):
+                            self.actor.dismiss_detail()
+                    elif hasattr(self.actor, "ensure_shop_open"):
+                        self.actor.ensure_shop_open(False)
                 self._pre_ready_shop_rechecks += 1
                 self._layout_review_pending = True
                 _safe_print(

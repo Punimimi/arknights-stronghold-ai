@@ -1676,8 +1676,12 @@ class _BoardDeployment:
                 elif tall_move_flicker:
                     unstable = True
                 else:
+                    # 召唤物部署失败或动画抖动绝不中断整局暂停：直接放弃本次落点由调用方换格或留待
+                    if summon:
+                        _safe_print(f"    [召唤物落格跳过] {name} 落格前后画面不稳定，放弃本次落点不中断回合")
+                        return None, after_slots, None
                     # 只对目标附近的闪烁兜底。镜头漂移、其他槽改变、旧人消失或新格不相关都不能放行。
-                    if (source is not None or summon or slot in after_slots or extra or arrivals is None
+                    if (source is not None or slot in after_slots or extra or arrivals is None
                             or ever_conflict or not self.owner.read_manual_control()["click_inspect_uncertain"]):
                         _safe_print(f"    [落格差异] {name} 原有={sorted(before.scores)} "
                                     f"各帧(新增, 消失, 整备变化, 落点)={trace}")
@@ -1810,16 +1814,20 @@ class _BoardDeployment:
             elif maybe_spawn and slot not in after_slots:
                 self.pause(f"「{name}」整备区出现新槽，但部署名额不符，未登记召唤物")
             tall_sprite = tall_sprite and consumed
-        # 多充能装置部署后可能仍在原槽，须有两帧一致且唯一的目标格新增。
-        charge_left = summon and before is not None and arrivals == {cell}
+        # 多充能装置部署后可能仍在原槽，允许目标格精确新增或大型召唤物向上一格立绘溢出。
+        summon_tall = bool(summon and before is not None and arrivals == {cell, (col, row - 1)})
+        charge_left = summon and before is not None and (arrivals == {cell} or summon_tall)
         stale_slot = False
         prior_count = None
         if (source is None and slot in after_slots and spawn_slot is None and not charge_left
                 and (before is not None or not self.bench_locked)):
             if not arrivals:
                 return None, after_slots, None
+            if summon:
+                _safe_print(f"    [召唤物落格跳过] 整备#{slot}({name}) 仍占用且棋盘新增 {sorted(arrivals)}，跳过不中断回合")
+                return None, after_slots, None
             # 动画或高立绘会让已落地干员的整备格仍像占用。只复核原地，不重复拖动。
-            if (self.bench_locked or summon or owner_deploy or extra or arrivals != {cell}
+            if (self.bench_locked or owner_deploy or extra or arrivals != {cell}
                     or final_conflict or not (self.round_num or self.is_question_round) or not name
                     or not self.owner.read_manual_control()["click_inspect_uncertain"]):
                 self.pause(f"整备格#{slot} 仍占用但棋盘新增 {sorted(arrivals)}，停止重拖")
@@ -1833,9 +1841,12 @@ class _BoardDeployment:
             self.last_place_detail_verified = False
             return cell, after_slots, spawn_slot
 
-        if len(arrivals) > 1 and not (tall_sprite or tall_move):
+        if len(arrivals) > 1 and not (tall_sprite or tall_move or summon_tall):
+            if summon:
+                _safe_print(f"    [召唤物落格跳过] 「{name}」出现多个新增格 {sorted(arrivals)}，跳过不中断回合")
+                return None, after_slots, None
             self.pause(f"「{name}」出现多个新增格 {sorted(arrivals)}，未猜测落点")
-        actual = cell if tall_sprite or tall_move or unstable else next(iter(arrivals), cell)
+        actual = cell if (tall_sprite or tall_move or summon_tall or unstable) else next(iter(arrivals), cell)
         # 抓包模式下协议同步可能在落点复核前先刷新账本，把刚落地的目标格自己写进 occupied_board_cells；
         # 若账本里该格登记的正是本干员，不算与自身冲突（只有被别的干员占用才算）。
         actual_owner_name = self.owner.board_unit_records.get(actual)
@@ -1846,10 +1857,15 @@ class _BoardDeployment:
         if (occupied_by_other
                 or not self._allowed(slot, name, actual, summon)
                 or max(abs(actual[0] - col), abs(actual[1] - row)) > 1):
+            if summon:
+                _safe_print(f"    [召唤物落格跳过] 「{name}」目标 {cell} 与实测 {actual} 冲突，跳过不中断回合")
+                return None, after_slots, None
             self.pause(f"「{name}」目标 {cell} 与实测 {actual} 冲突")
-        if stale_slot or unstable or down_step_verify or arrivals != {cell}:
+        if stale_slot or unstable or down_step_verify or (arrivals != {cell} and not summon_tall):
             # 仅查一次候选落点，跨格时也必须核实目标格的名字。
             if not self.owner.read_manual_control()["click_inspect_uncertain"]:
+                if summon:
+                    return None, after_slots, None
                 self.pause(f"「{name}」目标 {cell} 落点待核，详情查名已关闭")
             self.check_input("click_inspect_uncertain")
             pt = self.geo.board_cell_point(*actual, self.actor.w, self.actor.h, shop_expanded=True)
@@ -1892,6 +1908,9 @@ class _BoardDeployment:
             if (rd.name != name or rd.kind != ("summon" if summon else "operator")
                     or rd.confidence < 0.80 or rd.panel_opened is False
                     or ((unstable or stale_slot or tall_move or down_step_verify) and rd.panel_opened is not True)):
+                if summon:
+                    _safe_print(f"    [召唤物落格跳过] 「{name}」未能确认实际落格 {actual}，跳过不中断回合")
+                    return None, after_slots, None
                 self.pause(f"「{name}」未能确认实际落格 {actual}，未扣除整备记录")
             if lost_neighbour is not None or verified_below:
                 rank = self.owner.live_bench_meta.get(slot, {}).get("elite")
@@ -6274,18 +6293,48 @@ class StrongholdAgentController:
         """先取出原干员的精锐与装备记录，再把召唤物登记到实际出现的槽位。"""
         meta = self._consume_bench_slot(slot)
         if spawn_slot is not None:
-            names = [n for n, info in self.vision.matcher.summon_meta.items() if name in info.get("owners", ())]
-            self._record_bench_summon(spawn_slot, names[0] if len(names) == 1 else "召唤物", confidence=0.85)
+            summon_map = getattr(getattr(self.vision, "matcher", None), "summon_meta", None) or {}
+            names = [n for n, info in summon_map.items() if name in info.get("owners", ())]
+            if len(names) == 1:
+                self._record_bench_summon(spawn_slot, names[0], confidence=0.85)
+            else:
+                # 多形态召唤干员（如白铁）保留 owners 归属并保守退化地形约束，防误拖高台及撤回/出售核验失败
+                from .summon_deploy import resolve_packet_summon_meta
+
+                raw_label = f"{name}·召唤物" if name else "召唤物"
+                resolved = resolve_packet_summon_meta(
+                    raw_label,
+                    data_dir=getattr(self, "data_dir", None),
+                    summon_meta_map=summon_map,
+                    owner_hint=name,
+                )
+                self._record_bench_summon(
+                    spawn_slot,
+                    str(resolved.get("name") or raw_label),
+                    confidence=0.85,
+                    meta_override=resolved,
+                )
         return meta
 
-    def _record_bench_summon(self, slot: int, name: str, *, confidence: float = 1.0) -> None:
+    def _record_bench_summon(
+        self,
+        slot: int,
+        name: str,
+        *,
+        confidence: float = 1.0,
+        meta_override: dict[str, Any] | None = None,
+    ) -> None:
         """登记待部署区召唤物槽位，并从真干员列表踢出，防误卖与误占干员部署配额。"""
         s_i = int(slot)
         sname = str(name or "召唤物").strip() or "召唤物"
         meta = (
-            self.vision.get_summon_meta(sname)
-            if hasattr(self.vision, "get_summon_meta")
-            else None
+            dict(meta_override)
+            if isinstance(meta_override, dict) and meta_override
+            else (
+                self.vision.get_summon_meta(sname)
+                if hasattr(self.vision, "get_summon_meta")
+                else None
+            )
         ) or {
             "name": sname,
             "owners": [],
@@ -6373,52 +6422,71 @@ class StrongholdAgentController:
         if dry_run or actor is None or getattr(actor, "dry_run", False) or not self.live_bench_summon_slots:
             return 0, cur_exp, occ_now
         deployed_cnt = 0
-        for s_slot, smeta in list(sorted(self.live_bench_summon_slots.items(), reverse=True)):
-            if deployed_cnt >= max_summons:
-                break
-            if s_slot not in occ_now:
-                self.live_bench_summon_slots.pop(s_slot, None)
-                continue
-            sname = str(smeta.get("name") or "召唤物")
-            cands = self._build_summon_candidate_cells(
-                brain,
-                smeta,
-                set(self.occupied_board_cells) | (deployment.visual_blocks() if deployment else set()),
-                safe_fallback_cells,
-            )
-            if not cands:
-                continue
-            placed_ok = False
-            for try_i, (tc, tr, tf) in enumerate(cands[:2]):
-                _safe_print(
-                    f"    -> [召唤物免费部署] 整备#{s_slot} ({sname}) -> 棋盘({tc},{tr}) 朝向={tf}"
-                    + (f" [换格重试#{try_i}]" if try_i > 0 else "")
-                )
-                if deployment is not None:
-                    landed, after_occ, _ = deployment.place(s_slot, sname, (tc, tr), tf, summon=True)
-                    if landed is None:
-                        continue
-                    cur_exp = deployment.expanded
-                    tc, tr = landed
-                    occ_now = list(after_occ)
-                else:
-                    actor.deploy_from_bench(s_slot, tc, tr, tf, shop_expanded=cur_exp, unit_name=sname)
-                    if ensure_expanded_and_scan_fn is not None:
-                        cur_exp, after_occ = ensure_expanded_and_scan_fn(last_deploy=(tc, tr, tf))
-                        if after_occ is None or s_slot in after_occ:
-                            continue
-                        occ_now = list(after_occ)
-                    else:
-                        occ_now = [x for x in occ_now if x != s_slot]
-                self.summon_board_cells[(tc, tr)] = sname
+        failed_slots: set[int] = set()
+        while deployed_cnt < max_summons:
+            progressed = False
+            for s_slot, smeta in list(sorted(self.live_bench_summon_slots.items(), reverse=True)):
+                if deployed_cnt >= max_summons:
+                    break
+                if s_slot in failed_slots:
+                    continue
                 if s_slot not in occ_now:
                     self.live_bench_summon_slots.pop(s_slot, None)
-                    self.live_bench_meta.pop(s_slot, None)
-                deployed_cnt += 1
-                placed_ok = True
+                    continue
+                sname = str(smeta.get("name") or "召唤物")
+                deploy_limit = max(1, int(smeta.get("deployLimit") or 1))
+                resolved_name = smeta.get("resolvedName")
+                already_on_board = sum(
+                    1 for on_name in self.summon_board_cells.values()
+                    if on_name == sname or (resolved_name and on_name == resolved_name)
+                )
+                if already_on_board >= deploy_limit:
+                    failed_slots.add(s_slot)
+                    continue
+                cands = self._build_summon_candidate_cells(
+                    brain,
+                    smeta,
+                    set(self.occupied_board_cells) | (deployment.visual_blocks() if deployment else set()),
+                    safe_fallback_cells,
+                )
+                if not cands:
+                    failed_slots.add(s_slot)
+                    continue
+                placed_ok = False
+                for try_i, (tc, tr, tf) in enumerate(cands[:2]):
+                    _safe_print(
+                        f"    -> [召唤物免费部署] 整备#{s_slot} ({sname}) -> 棋盘({tc},{tr}) 朝向={tf}"
+                        + (f" [换格重试#{try_i}]" if try_i > 0 else "")
+                    )
+                    if deployment is not None:
+                        landed, after_occ, _ = deployment.place(s_slot, sname, (tc, tr), tf, summon=True)
+                        if landed is None:
+                            continue
+                        cur_exp = deployment.expanded
+                        tc, tr = landed
+                        occ_now = list(after_occ)
+                    else:
+                        actor.deploy_from_bench(s_slot, tc, tr, tf, shop_expanded=cur_exp, unit_name=sname)
+                        if ensure_expanded_and_scan_fn is not None:
+                            cur_exp, after_occ = ensure_expanded_and_scan_fn(last_deploy=(tc, tr, tf))
+                            if after_occ is None or s_slot in after_occ:
+                                continue
+                            occ_now = list(after_occ)
+                        else:
+                            occ_now = [x for x in occ_now if x != s_slot]
+                    self.summon_board_cells[(tc, tr)] = sname
+                    if s_slot not in occ_now:
+                        self.live_bench_summon_slots.pop(s_slot, None)
+                        self.live_bench_meta.pop(s_slot, None)
+                    deployed_cnt += 1
+                    placed_ok = True
+                    progressed = True
+                    break
+                if not placed_ok:
+                    failed_slots.add(s_slot)
+                    _safe_print(f"    [召唤物留待] 整备#{s_slot} ({sname}) 暂未找到可放格（可能受召唤者范围限制），保留并跳过误卖")
+            if not progressed:
                 break
-            if not placed_ok:
-                _safe_print(f"    [召唤物留待] 整备#{s_slot} ({sname}) 暂未找到可放格（可能受召唤者范围限制），保留并跳过误卖")
         return deployed_cnt, cur_exp, occ_now
 
     def _mark_board_cell_operated(

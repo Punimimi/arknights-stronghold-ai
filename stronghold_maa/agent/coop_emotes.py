@@ -256,6 +256,7 @@ class EmoteTracker:
         self_leaked_pkt = bool(outcome.get("self_leaked"))
         self_hp_dropped = bool(outcome.get("self_hp_dropped")) or bool(panel.damage)
         battle_settled = bool(outcome.get("battle_settled"))
+        assist_active = bool(outcome.get("assist_active"))
 
         def _emit(ev_name: str, *, is_team: bool = False) -> Emote | None:
             slot = int(slots.get(ev_name) or 0)
@@ -272,7 +273,7 @@ class EmoteTracker:
             and mate_dropped
             and "mate_hp_drop" not in sent_team
             and int(slots.get("mate_hp_drop") or 0) > 0
-            and (not self.awaiting_battle or rd >= self.last_result)
+            and (not self.awaiting_battle or rd == self.last_result)
         ):
             return _emit("mate_hp_drop", is_team=True)
 
@@ -296,8 +297,10 @@ class EmoteTracker:
                 self.awaiting_battle = True
                 self_leaked = self_leaked_pkt or panel.has_leak_indicator()
                 # 自己漏怪了，但联防队友成功兜住且自己与队友都没掉血 -> 最高优先发「己漏怪队友兜住」
+                # （若联机联防 assist 阶段仍在进行中，绝不提前庆祝并吞掉失利表情）
                 if (
                     has_mates
+                    and not assist_active
                     and self_leaked
                     and not self_hp_dropped
                     and not mate_dropped
@@ -310,6 +313,7 @@ class EmoteTracker:
                     return _emit(event)
                 if (
                     has_mates
+                    and not assist_active
                     and mate_held
                     and not mate_dropped
                     and "mate_hp_hold" not in sent_team
@@ -319,7 +323,13 @@ class EmoteTracker:
                 return None
 
         # 3. 本机胜负已处理或通过抓包结算完成：检查队友兜底 / 队友没掉血（每回合至多各 1 次）
-        if has_mates and (battle_settled or rd == self.last_result or panel.counter() == "complete"):
+        #    必须校验 (not self.awaiting_battle or rd == self.last_result)，防切入下一回合旧横幅未退时误触发。
+        if (
+            has_mates
+            and not assist_active
+            and (not self.awaiting_battle or rd == self.last_result)
+            and (battle_settled or rd == self.last_result or panel.counter() == "complete")
+        ):
             self_leaked = self_leaked_pkt or panel.has_leak_indicator()
             if (
                 self_leaked
