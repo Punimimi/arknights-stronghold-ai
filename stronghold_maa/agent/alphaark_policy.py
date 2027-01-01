@@ -2080,6 +2080,56 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return {k: v for k, v in payload.items() if not str(k).startswith("_")}
         return dict(payload)
 
+    def _prepare_engine_query(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """剥离内部控制字段并清洗联机队友棋盘（过滤表外/隐藏干员与未知装备，补齐队友上限）。"""
+        clean = self._strip_internal_state_keys(payload)
+        raw_mates = clean.get("mates")
+        if isinstance(raw_mates, list):
+            from .rust_sim_search import sanitize_mates
+            clean["mates"] = sanitize_mates(
+                raw_mates,
+                allowed_ops=getattr(self, "ops", None),
+                allowed_gear=getattr(self, "gear", None),
+            )
+        return clean
+
+    def _request_layout_with_mate_fallback(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """向引擎请求 layout；若联机队友观测触发拒收，先逐个隔离异常队友再降级本机单席，绝不因队友跳过终局摆位。"""
+        wire = self._prepare_engine_query(payload)
+        try:
+            return self.runner.request("layout", wire)
+        except AlphaArkError as exc:
+            mates = wire.get("mates")
+            active_idx = (
+                [i for i, m in enumerate(mates) if isinstance(m, dict)]
+                if isinstance(mates, list) else []
+            )
+            err_msg = str(exc)
+            if (
+                not active_idx
+                or getattr(exc, "reason_code", "") == UNSUPPORTED_VERSION_REASON_CODE
+                or any(tok in err_msg for tok in ("版本不匹配", "超时", "过长", "退出", "未安装"))
+            ):
+                raise
+            if len(active_idx) > 1:
+                for drop_i in active_idx:
+                    trial = dict(wire)
+                    trial_mates = list(mates)
+                    trial_mates[drop_i] = None
+                    trial["mates"] = trial_mates
+                    try:
+                        return self.runner.request("layout", trial)
+                    except AlphaArkError:
+                        continue
+            trial = dict(wire)
+            trial["mates"] = [None for _ in mates]
+            if "unite" in trial:
+                trial["unite"] = False
+            try:
+                return self.runner.request("layout", trial)
+            except AlphaArkError:
+                raise exc
+
     def observe(self, owner, st, locked=(), *, map_id=None):
         self._load_stand_ins(st)
         e = self.env
@@ -3089,7 +3139,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         row["cell"], row["dir"] = target
                 q_next["seed"] = base_seed + next_batch
                 try:
-                    fresh_reply = self.runner.request("layout", self._strip_internal_state_keys(q_next))
+                    fresh_reply = self._request_layout_with_mate_fallback(q_next)
                     raw_fresh = fresh_reply.get("candidates") if isinstance(fresh_reply, dict) else None
                     if not isinstance(raw_fresh, list) or not raw_fresh:
                         raise AlphaArkError("递归搜索未返回候选")
@@ -3494,19 +3544,31 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         min_c, max_c = min(cols), max(cols)
         mid_r = (min(rows) + max(rows)) / 2.0
         route_set = set(getattr(mp, "route_cell_set", ()) or ())
-        is_ranged = bool(
-            getattr(unit_spec, "is_ranged", False)
-            or str(getattr(unit_spec, "position", "")).upper() == "RANGED"
-        )
-        target_c = min_c + (max_c - min_c) * (0.45 if is_ranged else 0.58)
+        hazard_terrains = ("infection", "mire")
+        if hasattr(unit_spec, "is_melee"):
+            is_ranged = not bool(getattr(unit_spec, "is_melee"))
+        else:
+            is_ranged = bool(
+                getattr(unit_spec, "is_ranged", False)
+                or str(getattr(unit_spec, "position", "")).upper() == "RANGED"
+            )
+        # 远程干员临时落位优先高台 -> 避开危险地形（红地板/沼泽） -> 封锁安全格/非怪路格 -> 后排靠近蓝门，
+        # 避免无高台图或终局摆位意外跳过时把射手直接顶在前排吃伤害。
+        target_c = min_c + (max_c - min_c) * (0.18 if is_ranged else 0.58)
 
         def _tile_rank(item):
             (c, r), tile = item
             on_route = 1 if (c, r) in route_set else 0
-            prefer_high = 1 if (is_ranged and getattr(tile, "is_high", False)) else 0
-            prefer_route = on_route if not is_ranged else 0
+            special = str(getattr(tile, "special_terrain", "") or "").strip().lower()
+            is_hazard = 1 if special in hazard_terrains else 0
+            if is_ranged:
+                prefer_high = 1 if getattr(tile, "is_high", False) else 0
+                prefer_safe = 1 if (getattr(tile, "is_sealed_ground", False) or not on_route) else 0
+                dist = abs(c - target_c) + 0.5 * abs(r - mid_r)
+                return (-prefer_high, is_hazard, -prefer_safe, round(dist, 3), c, r)
+            prefer_route = on_route
             dist = abs(c - target_c) + 0.8 * abs(r - mid_r)
-            return (-prefer_high, -prefer_route, round(dist, 3), c, r)
+            return (-prefer_route, is_hazard, round(dist, 3), c, r)
 
         best_cell, _best_tile = min(legal, key=_tile_rank)
         default_face = "left" if best_cell[0] >= max_c and max_c > min_c else "right"
@@ -3648,7 +3710,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             from .alphaark_v040 import layout_options, layout_note
             options, skipped = layout_options(seat.layout_control, q, started)
             q.update(options)
-        reply = self.runner.request("layout", self._strip_internal_state_keys(q))
+        reply = self._request_layout_with_mate_fallback(q)
         if options is not None:
             reply["prep_note"] = layout_note(options, reply, skipped)
             reply["prep_simulated"] = options["trial"] or options["search"]
@@ -4047,7 +4109,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if self._uses_v040 and not preview and getattr(self, "_swap_plan", None):
             from .alphaark_swaps import finish_step
             return finish_step(self, seat, st, locked, blocked)
-        rank_state = self._strip_internal_state_keys(seat.state)
+        rank_state = self._prepare_engine_query(seat.state)
         if self.variant == STABLE_ID and STABLE_NO_LINK:
             rank_state = {**rank_state, "no_link": True}
         result = self.runner.request("rank", rank_state)

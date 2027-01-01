@@ -108,7 +108,8 @@ def finish_step(brain, seat, st, locked, blocked, end=None):
         if (end is None or not _eligible(seat, st, locked, blocked) or _bench_is_full(q, st)
                 or not q["bench"] or not q["board"] or len(q["board"]) > q["cap"]):
             return end
-        swaps = brain.runner.request("swaps", q).get("swaps")
+        swap_q = brain._prepare_engine_query(q) if hasattr(brain, "_prepare_engine_query") else q
+        swaps = brain.runner.request("swaps", swap_q).get("swaps")
         if not isinstance(swaps, list) or not 1 <= len(swaps) <= 3:
             return end
         hand = {p["uid"] for p in q["bench"] if p["uid"] == p["slot"] + 100}

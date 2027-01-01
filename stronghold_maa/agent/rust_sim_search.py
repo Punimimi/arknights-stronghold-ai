@@ -61,8 +61,125 @@ def _exchange(proc, payload, result):
         result.put({"error": str(exc)})
 
 
-def sanitize_search_query(q: dict) -> dict:
-    """清洗发往 Rust 搜索引擎的局面载荷：补齐本机与联机队友 deploy cap，剔除非法超编队友防整席崩溃。"""
+_VALID_FACINGS = frozenset({"left", "right", "up", "down"})
+
+
+def _as_strict_int(val) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def sanitize_mates(raw_mates, *, allowed_ops=None, allowed_gear=None) -> list:
+    """清洗发往 Rust 引擎的联机队友棋盘列表。
+
+    - 过滤队友棋盘中引擎词表未收录的隐藏/表外干员（如“暴躁铁皮”、盟约·辅助干员）与未知装备，
+      保留同席其余合法干员继续参与联机推演，防止整次终局摆位被 unknown operator 拒收。
+    - 校验坐标范围 [0..6]x[0..3]、重复格、uid 范围与 deploy cap（≤12）。
+    - 非 dict 项维持 None（代表已淘汰席位）。
+    """
+    fixed_mates = []
+    for row in raw_mates:
+        if not isinstance(row, dict):
+            fixed_mates.append(None)
+            continue
+        m_board = row.get("board")
+        if not isinstance(m_board, list):
+            fixed_mates.append(None)
+            continue
+        m_round = _as_strict_int(row.get("round"))
+        if m_round is None:
+            m_round = 1
+        m_level = _as_strict_int(row.get("level"))
+        if m_level is None:
+            m_level = 1
+        if not (1 <= m_round <= 15 and 1 <= m_level <= 6):
+            fixed_mates.append(None)
+            continue
+
+        clean_board = []
+        used_cells: set[tuple[int, int]] = set()
+        used_uids: set[int] = set()
+        next_uid = 101
+        for unit in m_board:
+            if not isinstance(unit, dict):
+                continue
+            name = str(unit.get("name") or "").strip()
+            if not name:
+                continue
+            if allowed_ops is not None and name not in allowed_ops:
+                continue
+            raw_cell = unit.get("cell")
+            if not isinstance(raw_cell, (list, tuple)) or len(raw_cell) != 2:
+                continue
+            col = _as_strict_int(raw_cell[0])
+            row_idx = _as_strict_int(raw_cell[1])
+            if col is None or row_idx is None or not (0 <= col <= 6 and 0 <= row_idx <= 3):
+                continue
+            cell = (col, row_idx)
+            if cell in used_cells:
+                continue
+            used_cells.add(cell)
+
+            uid = _as_strict_int(unit.get("uid"))
+            if uid is None or not (1 <= uid < 10000) or uid in used_uids:
+                while next_uid in used_uids and next_uid < 10000:
+                    next_uid += 1
+                if next_uid >= 10000:
+                    continue
+                uid = next_uid
+                next_uid += 1
+            used_uids.add(uid)
+
+            facing = str(unit.get("dir") or "right").strip().lower()
+            if facing not in _VALID_FACINGS:
+                facing = "right"
+
+            clean_items = []
+            raw_items = unit.get("items")
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if len(clean_items) >= 4:
+                        break
+                    if not isinstance(item, dict):
+                        continue
+                    item_name = str(item.get("name") or "").strip()
+                    if not item_name:
+                        continue
+                    if allowed_gear is not None and item_name not in allowed_gear:
+                        continue
+                    clean_items.append({"name": item_name, "elite": bool(item.get("elite"))})
+
+            clean_board.append({
+                "uid": uid,
+                "cell": [col, row_idx],
+                "dir": facing,
+                "name": name,
+                "elite": bool(unit.get("elite")),
+                "items": clean_items,
+            })
+
+        if len(clean_board) > 12:
+            fixed_mates.append(None)
+            continue
+
+        m_copy = {k: v for k, v in row.items() if not str(k).startswith("_")}
+        m_copy["round"] = m_round
+        m_copy["level"] = m_level
+        m_copy["board"] = clean_board
+        m_cap = _as_strict_int(m_copy.get("cap"))
+        if m_cap is None or m_cap <= 0:
+            m_cap = 8
+        m_copy["cap"] = min(12, max(1, m_cap, len(clean_board)))
+        fixed_mates.append(m_copy)
+    return fixed_mates
+
+
+def sanitize_search_query(q: dict, *, allowed_ops=None, allowed_gear=None) -> dict:
+    """清洗发往 Rust 搜索引擎的局面载荷：补齐本机与联机队友 deploy cap，过滤队友表外干员/装备并剔除非法超编队友防整席崩溃。"""
     clean = {k: v for k, v in q.items() if not str(k).startswith("_")}
     board = clean.get("board")
     if isinstance(board, list):
@@ -73,23 +190,11 @@ def sanitize_search_query(q: dict) -> dict:
         clean["cap"] = min(12, max(1, raw_cap, len(board)))
     raw_mates = clean.get("mates")
     if isinstance(raw_mates, list):
-        fixed_mates = []
-        for row in raw_mates:
-            if not isinstance(row, dict):
-                fixed_mates.append(None)
-                continue
-            m_board = row.get("board")
-            if not isinstance(m_board, list) or len(m_board) > 12:
-                fixed_mates.append(None)
-                continue
-            m_copy = dict(row)
-            try:
-                m_cap = int(m_copy.get("cap") or 8)
-            except (TypeError, ValueError):
-                m_cap = 8
-            m_copy["cap"] = min(12, max(1, m_cap, len(m_board)))
-            fixed_mates.append(m_copy)
-        clean["mates"] = fixed_mates
+        clean["mates"] = sanitize_mates(
+            raw_mates,
+            allowed_ops=allowed_ops,
+            allowed_gear=allowed_gear,
+        )
     return clean
 
 
@@ -339,8 +444,13 @@ def rerank(brain, seat, q, reply, mp, started, cache, *, boss_deep_search: bool 
             worker = brain._sim_worker = Worker()
             weakref.finalize(brain, worker.close)
     preference = control.preference
+    q_for_search = sanitize_search_query(
+        q,
+        allowed_ops=getattr(brain, "ops", None),
+        allowed_gear=getattr(brain, "gear", None),
+    )
     try:
-        out = worker.search(q, plans, control, end)
+        out = worker.search(q_for_search, plans, control, end)
     except TimeoutError:
         return {"used": False, "reason": "search_timeout"}
     except Cancelled:
