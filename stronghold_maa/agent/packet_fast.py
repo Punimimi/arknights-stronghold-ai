@@ -265,6 +265,7 @@ class PacketMatchState:
     latest_team_hp: dict[int, int] = field(default_factory=dict)
     battle_start_team_hp: dict[int, int] = field(default_factory=dict)
     battle_start_round: int | None = None
+    coop_assist_active: bool = False
     round_survivors: dict[int, int] = field(default_factory=dict)
     round_leaks: dict[int, int] = field(default_factory=dict)
 
@@ -583,6 +584,7 @@ class PacketMatchState:
         self.latest_team_hp.clear()
         self.battle_start_team_hp.clear()
         self.battle_start_round = None
+        self.coop_assist_active = False
         self.round_survivors.clear()
         self.round_leaks.clear()
         self._clear_strategy_command()
@@ -1396,6 +1398,7 @@ class PacketMatchState:
             # A skipped promotion is no longer selectable after the timer expires.
             self.in_promo_pick = False
             self.is_ready = True
+            self.coop_assist_active = str(p.get("phase") or "").strip().lower() == "assist"
             b_rd = _safe_int(p.get("round_num", p.get("round"))) or self.round_num
             if b_rd is not None and self.battle_start_round != b_rd:
                 self.battle_start_round = b_rd
@@ -1412,6 +1415,7 @@ class PacketMatchState:
             self.is_ready = False
             self.in_promo_pick = False
             self.is_rest_phase = False
+            self.coop_assist_active = False
             self.last_battle_result = dict(p)
             res_rd = _safe_int(p.get("round_num", p.get("round"))) or self.round_num
             if res_rd is not None:
@@ -1462,6 +1466,7 @@ class PacketMatchState:
                 "self_hp_dropped": False,
                 "self_leak_saved": False,
                 "battle_settled": False,
+                "assist_active": False,
             }
         start_map = self.battle_start_team_hp if self.battle_start_round == rd else {}
         mate_seats = [
@@ -1470,11 +1475,15 @@ class PacketMatchState:
         ]
         has_mates = bool(mate_seats)
         mate_dropped = any(self.latest_team_hp[s] < start_map[s] for s in mate_seats)
+        assist_active = bool(self.coop_assist_active and self.is_battle and self.battle_start_round == rd)
         battle_settled = bool(
-            (rd in self.round_survivors)
-            or (
-                isinstance(self.last_battle_result, dict)
-                and _safe_int(self.last_battle_result.get("round_num", self.last_battle_result.get("round"))) == rd
+            not assist_active
+            and (
+                (rd in self.round_survivors)
+                or (
+                    isinstance(self.last_battle_result, dict)
+                    and _safe_int(self.last_battle_result.get("round_num", self.last_battle_result.get("round"))) == rd
+                )
             )
         )
         mate_held = bool(has_mates and not mate_dropped and battle_settled)
@@ -1487,7 +1496,9 @@ class PacketMatchState:
             int(self.round_survivors.get(rd, 0) or 0) > 0
             or int(self.round_leaks.get(rd, 0) or 0) > 0
         )
-        self_leak_saved = bool(self_leaked and not self_hp_dropped and has_mates and not mate_dropped)
+        self_leak_saved = bool(
+            self_leaked and not self_hp_dropped and has_mates and not mate_dropped and not assist_active
+        )
         return {
             "has_teammates": has_mates,
             "mate_dropped": mate_dropped,
@@ -1496,6 +1507,7 @@ class PacketMatchState:
             "self_hp_dropped": self_hp_dropped,
             "self_leak_saved": self_leak_saved,
             "battle_settled": battle_settled,
+            "assist_active": assist_active,
         }
 
     def to_live_screen_state(self, geo: Any = None, *, ui_scale: float | None = None) -> LiveScreenState:
