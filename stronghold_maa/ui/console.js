@@ -284,6 +284,47 @@ async function submitTask(kind, payload) {
   }
 }
 
+let activeLegacyPreset = null;
+
+function renderLegacyPresetBanner() {
+  const banner = byId("legacyPresetBanner");
+  if (!banner) return;
+  const enabled = Boolean(activeLegacyPreset && activeLegacyPreset.enabled);
+  banner.hidden = !enabled;
+  banner.style.display = enabled ? "flex" : "none";
+  if (!enabled) return;
+  const name = String(activeLegacyPreset.name || "当前预设").trim() || "当前预设";
+  const txt = byId("legacyPresetText");
+  if (txt) {
+    txt.textContent = `旧版预设「${name}」已启用，会阻止原生模型启动`;
+  }
+}
+
+async function disableLegacyPreset() {
+  const btn = byId("btnDisableLegacyPreset");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/presets/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    activeLegacyPreset = null;
+    renderLegacyPresetBanner();
+    showToast(data.message || "已停用旧版自定义预设");
+    syncControls();
+    pollStatus();
+  } catch (e) {
+    showToast("停用旧版预设失败：" + (e.message || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function startIssue() {
   if (manualWritesPending || pauseSaving) return "正在保存操作偏好…";
   if (byId("selDevice").value === "ldplayer9" && lastLdAddress && !onlineLdAddresses.has(lastLdAddress)) {
@@ -1257,7 +1298,10 @@ function applyManualPreferences(mc) {
   setC("chkAutoHandAdviceEnabled", mc.auto_hand_advice_enabled === true);
   setC("chkAutoCoopBeaconGift", mc.auto_coop_beacon_gift !== false);
   const selBeaconTier = byId("selCoopBeaconMinTier");
-  if (selBeaconTier) selBeaconTier.value = String(mc.coop_beacon_min_tier || 5);
+  if (selBeaconTier) {
+    selBeaconTier.value = String(mc.coop_beacon_min_tier || 5);
+    if (typeof syncCustomSelect === "function") syncCustomSelect(selBeaconTier);
+  }
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
@@ -1560,6 +1604,8 @@ async function pollStatus() {
     }
     lastTaskStatus = String(d.status || "idle");
     lastTaskMode = String(d.config?.mode || "");
+    activeLegacyPreset = (d.preset_summary && d.preset_summary.enabled) ? d.preset_summary : null;
+    renderLegacyPresetBanner();
     syncPacketTask(d);
     const running = d.status === "running";
     const stopping = d.status === "stopping";

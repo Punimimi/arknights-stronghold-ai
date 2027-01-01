@@ -860,6 +860,14 @@ def _uabq_load_boss_catalog_safe(root_dir: Path, model_dir: Path | None = None) 
         candidates.append(model_dir / "data" / "bosses.json")
     candidates.append(root_dir / "models" / "uabq_gf_split" / "data" / "bosses.json")
     candidates.append(_ROOT / "models" / "uabq_gf_split" / "data" / "bosses.json")
+    candidates.append(root_dir / "models" / "alphaark_v040" / "data" / "bosses.json")
+    candidates.append(_ROOT / "models" / "alphaark_v040" / "data" / "bosses.json")
+    try:
+        from agent.model_catalog import shared_data
+
+        candidates.append(shared_data(root_dir / "models", "bosses.json") / "bosses.json")
+    except Exception:
+        pass
     for cand in candidates:
         if not cand.is_file():
             continue
@@ -2255,17 +2263,19 @@ class StrongholdWebController:
     ) -> dict[str, Any]:
         key = normalize_model_id(model_key) or "uabq_gf_split"
         policy = BUNDLED_POLICIES.get(key)
-        if policy is None:
+        if policy is None and key != "uabq_gf_split":
             raise KeyError(f"没有对应的本机策略：{key}")
-        prefs_path = self.root_dir / "config" / policy.prefs_file
+        prefs_file = policy.prefs_file if policy is not None else "uabq_gf_prefs.json"
+        prefs_path = self.root_dir / "config" / prefs_file
         model_dir = self.root_dir / "models" / key
         res: dict[str, Any] = {}
-        try:
-            raw_res = policy.preferences(self.root_dir, patch if isinstance(patch, dict) else None)
-            if isinstance(raw_res, dict):
-                res = dict(raw_res)
-        except Exception:
-            res = {}
+        if policy is not None:
+            try:
+                raw_res = policy.preferences(self.root_dir, patch if isinstance(patch, dict) else None)
+                if isinstance(raw_res, dict):
+                    res = dict(raw_res)
+            except Exception:
+                res = {}
         cur_prefs = res.get("prefs") if isinstance(res.get("prefs"), dict) else {}
         if isinstance(patch, dict):
             if not _UABQ_GF_ALL_PREF_KEYS.issubset(cur_prefs.keys()):
@@ -6657,7 +6667,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     return
                 qs = parse_qs(parsed.query)
                 model_key = normalize_model_id((qs.get("model") or ["uabq_gf_split"])[0]) or "uabq_gf_split"
-                if model_key not in BUNDLED_POLICIES:
+                if model_key not in BUNDLED_POLICIES and model_key != "uabq_gf_split":
                     self._send_json({"ok": False, "error": f"没有对应的本机策略：{model_key}"}, HTTPStatus.BAD_REQUEST)
                     return
                 self._send_json(ctrl.uabq_gf_preferences_payload(model_key, None))
@@ -6956,7 +6966,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     qs = parse_qs(urlparse(self.path).query)
                     raw_model = body.get("model") or (qs.get("model") or ["uabq_gf_split"])[0]
                     model_key = normalize_model_id(raw_model) or "uabq_gf_split"
-                    if model_key not in BUNDLED_POLICIES:
+                    if model_key not in BUNDLED_POLICIES and model_key != "uabq_gf_split":
                         self._send_json({"ok": False, "error": f"没有对应的本机策略：{model_key}"}, HTTPStatus.BAD_REQUEST)
                         return
                     patch = body.get("patch") if isinstance(body.get("patch"), dict) else {
