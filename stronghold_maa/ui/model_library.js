@@ -123,9 +123,12 @@ const refreshModelLibrary = (() => {
 
   function attachEconomy(actions, item) {
     const current = byId("selModel").value;
-    const base = weightIndex.bases[current] ? current : Object.keys(weightIndex.bases)[0];
+    const compatibleBases = Object.keys(weightIndex.bases).filter(id => !weightIndex.bases[id]?.fixed_weights);
+    const base = (weightIndex.bases[current] && !weightIndex.bases[current].fixed_weights)
+      ? current
+      : compatibleBases[0];
     if (!base || !isValidModelId(base)) {
-      actions.append(element("span", "请先安装原生基础模型"));
+      actions.append(element("span", "请先安装支持经济重排的基础模型"));
       return;
     }
     const label = base === current ? "搭配当前模型" : "搭配 " + weightIndex.bases[base].label.split("（")[0];

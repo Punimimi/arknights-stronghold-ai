@@ -333,6 +333,7 @@ function resetCoopFallbacks() {
   }
   if (fixedOpenings[modelId]) syncOpeningRouteUI();
   saveCoopUiPrefs();
+  if (typeof saveLaunchChoices === "function") saveLaunchChoices();
   renderSelectedModelInfo();
 }
 
@@ -358,6 +359,7 @@ function toggleCoopFallbackStrategy(sid) {
   coopCustomFallbacks[fallbackBucketKey(modelId)] = base.filter(sid => cur.has(sid));
   if (fixedOpenings[modelId]) syncOpeningRouteUI();
   saveCoopUiPrefs();
+  if (typeof saveLaunchChoices === "function") saveLaunchChoices();
   renderSelectedModelInfo();
 }
 

@@ -225,6 +225,10 @@
             <button id="btnStop" class="btn btn-danger" onclick="stopTask()" disabled><i data-icon="stop"></i>停止</button>
           </div>
           <div id="modeHint"></div>
+          <div id="legacyPresetBanner" class="legacy-preset-banner" hidden style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--amber,#f59e0b);border-radius:8px;background:rgba(245,158,11,0.1);font-size:12px;align-items:center;justify-content:space-between;gap:8px;">
+            <span id="legacyPresetText">检测到旧版预设仍处于启用状态</span>
+            <button type="button" id="btnDisableLegacyPreset" class="btn btn-sm" onclick="disableLegacyPreset()">停用旧版预设</button>
+          </div>
         </div>
       </aside>
 

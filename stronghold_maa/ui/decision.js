@@ -59,7 +59,7 @@ function syncWeights() {
   byId("fieldEconomy").hidden = !info;
   byId("fieldPlacement").hidden = !info;
   byId("btnWeights").hidden = !info && !model?.files;
-  byId("btnWeights").textContent = info ? "查看与导入权重 ›" : "查看权重文件 ›";
+  byId("btnWeights").textContent = (info && !info.fixed_weights) ? "查看与导入权重 ›" : "查看权重文件 ›";
   syncBondTrigger(model);
   syncThinkingModel(model);
   if (!info) return;
@@ -155,7 +155,7 @@ function openWeights() {
   } else if (entry.files) {
     entry.files.forEach((file, i) => row(i ? "摆位" : "经济", "models/" + entry.id + "/" + file));
   }
-  byId("weightUpload").hidden = !meta;
+  byId("weightUpload").hidden = !meta || Boolean(meta.fixed_weights);
   byId("weightName").value = "";
   updateWeightHelp();
   byId("weightsDialog").showModal();
@@ -338,7 +338,11 @@ async function onBossOverrideChange() {
   const bossId = String(byId("selBossOverride")?.value || "").trim();
   const hiddenId = String(byId("selHiddenBossOverride")?.value || "").trim();
   const data = await saveGlobalUabqPrefsPatch({ boss_override: bossId, hidden_boss_override: hiddenId });
-  if (data && typeof showToast === "function") {
+  if (typeof showToast === "function") {
+    if (!data) {
+      showToast("保存首领覆盖失败，请稍后重试");
+      return;
+    }
     const bName = liveUabqBossCatalog.find(b => b.id === bossId)?.name || bossId;
     const hName = liveUabqBossCatalog.find(b => b.id === hiddenId)?.name || hiddenId;
     if (bossId || hiddenId) {
@@ -354,7 +358,11 @@ async function onSimRerankPrefChange() {
   const backend = String(byId("selSimRerankBackend")?.value || "rust").trim();
   const bossDeep = Boolean(byId("chkBossDeepSearch")?.checked);
   const data = await saveGlobalUabqPrefsPatch({ sim_rerank_backend: backend, boss_deep_search: bossDeep });
-  if (data && typeof showToast === "function") {
+  if (typeof showToast === "function") {
+    if (!data) {
+      showToast("保存推演配置失败，请稍后重试");
+      return;
+    }
     showToast(`推演配置已热生效（${backend === "python" ? "Python 快速推演" : "Rust 满校准真战"}${bossDeep ? " · Boss 深入" : ""}）`);
   }
 }

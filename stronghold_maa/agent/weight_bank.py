@@ -302,6 +302,7 @@ def list_weights(app: Path, keys) -> dict:
                     label=alphaark_r4gain.TITLE, arch=profiles.switches(ALPHAARK_V040_ID)["arch"],
                     format=_format(ALPHAARK_R4GAIN_ID), compatible=[ALPHAARK_R4GAIN_ID],
                     weight_base=ALPHAARK_R4GAIN_ID, economy_label="幻雨之秋 · 0.4.0 R4gain",
+                    fixed_weights=True,
                 )
     for kind in KINDS:
         try:
