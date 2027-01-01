@@ -2530,7 +2530,10 @@ class BattleAdvisor:
         layout_cache: dict[int | None, dict[str, Any]] = {}
         if q.get("tiles") and q.get("board") and not q.get("promo"):
             try:
-                layout_reply = brain.runner.request("layout", dict(q))
+                if hasattr(brain, "_request_layout_with_mate_fallback"):
+                    layout_reply = brain._request_layout_with_mate_fallback(q)
+                else:
+                    layout_reply = brain.runner.request("layout", dict(q))
                 layout_cache[None] = layout_reply
                 mp = brain.env.catalog.maps.get(q["map"])
                 planned_units: list[PlacedUnit] = []
@@ -2575,7 +2578,8 @@ class BattleAdvisor:
                 rec_placements, move_arrows = [], []
 
         try:
-            result = brain.runner.request("rank", dict(q))
+            rank_q = brain._prepare_engine_query(q) if hasattr(brain, "_prepare_engine_query") else dict(q)
+            result = brain.runner.request("rank", rank_q)
         except Exception as exc:
             if self._use_reference:
                 return HandPlayAdvice(rnd, engine_name, [], rec_placements,
@@ -2702,7 +2706,10 @@ class BattleAdvisor:
                     try:
                         q_field = dict(q)
                         q_field["field_uid"] = uid
-                        plan_reply = brain.runner.request("layout", q_field)
+                        if hasattr(brain, "_request_layout_with_mate_fallback"):
+                            plan_reply = brain._request_layout_with_mate_fallback(q_field)
+                        else:
+                            plan_reply = brain.runner.request("layout", q_field)
                         plan_item = (plan_reply.get("plan") or ())[0]
                         to_cell = (int(plan_item["cell"][0]), int(plan_item["cell"][1]))
                         face = _normalize_facing(plan_item.get("dir", "right"))
