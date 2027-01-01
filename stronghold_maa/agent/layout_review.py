@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from copy import copy, deepcopy
 import json
 import math
@@ -28,6 +29,11 @@ from types import SimpleNamespace
 from typing import Any
 import uuid
 import weakref
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 _MAA_ROOT = Path(__file__).resolve().parents[1]
 _WS_ROOT = _MAA_ROOT.parent
@@ -582,10 +588,61 @@ class LayoutReviewStore:
         self._using_fallback = True
         return fb
 
+    @contextmanager
+    def _file_lock(self, timeout: float = 0.8):
+        """Best-effort inter-process file lock around read-modify-write."""
+        lock_path = self._active_path.with_suffix(self._active_path.suffix + ".lock")
+        fh = None
+        locked = False
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_path, "a+b")
+            deadline = time.monotonic() + max(0.05, float(timeout))
+            while True:
+                try:
+                    if os.name == "nt":
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.015)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fh is not None:
+                if locked:
+                    try:
+                        if os.name == "nt":
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+
     def _read_jsonl_file(self, target: Path) -> list[dict[str, Any]]:
         if not target.is_file():
             return []
-        text = target.read_text(encoding="utf-8")
+        text = ""
+        for attempt in range(4):
+            try:
+                text = target.read_text(encoding="utf-8")
+                break
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
         records: list[dict[str, Any]] = []
         for line in text.splitlines():
             clean = line.strip()
@@ -609,11 +666,15 @@ class LayoutReviewStore:
             if self._primary_path.is_file():
                 return self._read_jsonl_file(self._primary_path)
         except (PermissionError, OSError):
-            fb = self._switch_to_fallback()
-            try:
-                return self._read_jsonl_file(fb)
-            except (PermissionError, OSError):
-                return []
+            # Only switch permanently to %TEMP% fallback when the primary directory
+            # itself is not writable (ACL denial), not on a transient sharing lock.
+            if not _probe_dir_writable(self._primary_path.parent):
+                fb = self._switch_to_fallback()
+                try:
+                    return self._read_jsonl_file(fb)
+                except (PermissionError, OSError):
+                    return []
+            return []
         # 主文件尚不存在时，仅在主目录本身不可写（ACL 拒绝）且降级文件存在时自动对齐降级路径
         fb = self.fallback_path
         if fb.is_file() and not _probe_dir_writable(self._primary_path.parent):
@@ -633,15 +694,15 @@ class LayoutReviewStore:
                 fh.write(payload)
                 fh.flush()
             last_err: OSError | None = None
-            for attempt in range(4):
+            for attempt in range(8):
                 try:
                     os.replace(tmp_path, target)
                     return
                 except PermissionError as exc:
                     last_err = exc
-                    if not target.exists() or attempt >= 3:
+                    if not target.exists() or attempt >= 7:
                         raise
-                    time.sleep(0.01 * (attempt + 1))
+                    time.sleep(0.015 * (attempt + 1))
             if last_err is not None:
                 raise last_err
         except Exception:
@@ -663,6 +724,10 @@ class LayoutReviewStore:
         except (PermissionError, OSError):
             if self._using_fallback:
                 raise
+            # Never split-brain to %TEMP% on a transient Windows sharing violation when
+            # the primary directory is still writable.
+            if _probe_dir_writable(self._primary_path.parent):
+                raise
             fb = self._switch_to_fallback()
             self._atomic_write_file(fb, payload)
 
@@ -682,7 +747,7 @@ class LayoutReviewStore:
             clean["record_id"] = f"{clean['match_id']}_r{clean['round']}_{_next_record_seq()}"
 
         upsert_key = (clean["match_id"], clean["round"], clean["run_mode"])
-        with self._lock:
+        with self._lock, self._file_lock():
             existing = self._read_records_unlocked()
             kept = [
                 item
@@ -739,7 +804,7 @@ class LayoutReviewStore:
         return None
 
     def clear(self) -> int:
-        with self._lock:
+        with self._lock, self._file_lock():
             existing = self._read_records_unlocked()
             count = len(existing)
             if count > 0 or self._active_path.exists():
@@ -788,15 +853,26 @@ def _extract_backend_metrics(
         search = sr.get("search") if isinstance(sr.get("search"), Mapping) else {}
         if not search:
             return None, None, evals, elapsed_ms, prep_note
+        rust_mode = str(sr.get("mode") or rep.get("mode") or "")
+        is_solo_boss = rust_mode == "solo_boss"
+        is_team_boss = rust_mode == "team_boss" or (
+            not rust_mode and "kill" in search and "damage" in search
+        )
         w0, w1 = _pair_values(search, "win")
         if w0 is None and w1 is None:
             w0, w1 = _pair_values(search, "kill")
         l0, l1 = _pair_values(search, "leaks")
-        lp0, lp1 = _pair_values(search, "lp")
+        lp0, lp1 = (None, None) if is_solo_boss else _pair_values(search, "lp")
         d0, d1 = _pair_values(search, "damage")
         ly0, ly1 = _pair_values(search, "layers")
-        b_pct0 = round(max(0.0, 1.0 - d0), 4) if d0 is not None else None
-        b_pct1 = round(max(0.0, 1.0 - d1), 4) if d1 is not None else None
+        if is_team_boss:
+            b_pct0, b_pct1 = None, None
+            ds0 = round(max(0.0, d0), 4) if d0 is not None else None
+            ds1 = round(max(0.0, d1), 4) if d1 is not None else None
+        else:
+            b_pct0 = round(max(0.0, 1.0 - d0), 4) if d0 is not None else None
+            b_pct1 = round(max(0.0, 1.0 - d1), 4) if d1 is not None else None
+            ds0, ds1 = None, None
         unite_through = (search.get("unite") or {}).get("through") if isinstance(search.get("unite"), Mapping) else None
         u0, u1 = (
             (_finite_float(unite_through[0]), _finite_float(unite_through[1]))
@@ -810,6 +886,7 @@ def _extract_backend_metrics(
             "expected_hp_loss": round(lp0, 2) if lp0 is not None else None,
             "boss_hp_remaining": None,
             "boss_hp_pct": b_pct0,
+            "boss_damage_share": ds0,
             "stack_score": None,
             "rust_layers": round(ly0, 2) if ly0 is not None else None,
         }
@@ -820,6 +897,7 @@ def _extract_backend_metrics(
             "expected_hp_loss": round(lp1, 2) if lp1 is not None else None,
             "boss_hp_remaining": None,
             "boss_hp_pct": b_pct1,
+            "boss_damage_share": ds1,
             "stack_score": None,
             "rust_layers": round(ly1, 2) if ly1 is not None else None,
         }
@@ -874,11 +952,16 @@ def _extract_backend_metrics(
         )
         if not has_pair:
             return None, None, evals, elapsed_ms, prep_note
+        rust_mode = str(sr.get("mode") or rep.get("mode") or "")
+        is_solo_boss = rust_mode == "solo_boss"
+        is_team_boss = rust_mode == "team_boss" or (
+            not rust_mode and "kill" in search and "damage" in search
+        )
         w0, w1 = _pair_values(search, "win")
         if w0 is None and w1 is None:
             w0, w1 = _pair_values(search, "kill")
         l0, l1 = _pair_values(search, "leaks")
-        lp0, lp1 = _pair_values(search, "lp")
+        lp0, lp1 = (None, None) if is_solo_boss else _pair_values(search, "lp")
         d0, d1 = _pair_values(search, "damage")
         ly0, ly1 = _pair_values(search, "layers")
         before_v = {
@@ -887,7 +970,8 @@ def _extract_backend_metrics(
             "expected_leaks": round(l0, 4) if l0 is not None else None,
             "expected_hp_loss": round(lp0, 2) if lp0 is not None else None,
             "boss_hp_remaining": None,
-            "boss_hp_pct": round(max(0.0, 1.0 - d0), 4) if d0 is not None else None,
+            "boss_hp_pct": None if is_team_boss else (round(max(0.0, 1.0 - d0), 4) if d0 is not None else None),
+            "boss_damage_share": (round(max(0.0, d0), 4) if d0 is not None else None) if is_team_boss else None,
             "stack_score": None,
             "rust_layers": round(ly0, 2) if ly0 is not None else None,
         }
@@ -897,7 +981,8 @@ def _extract_backend_metrics(
             "expected_leaks": round(l1, 4) if l1 is not None else None,
             "expected_hp_loss": round(lp1, 2) if lp1 is not None else None,
             "boss_hp_remaining": None,
-            "boss_hp_pct": round(max(0.0, 1.0 - d1), 4) if d1 is not None else None,
+            "boss_hp_pct": None if is_team_boss else (round(max(0.0, 1.0 - d1), 4) if d1 is not None else None),
+            "boss_damage_share": (round(max(0.0, d1), 4) if d1 is not None else None) if is_team_boss else None,
             "stack_score": None,
             "rust_layers": round(ly1, 2) if ly1 is not None else None,
         }
@@ -1091,10 +1176,14 @@ def _format_global_sim_delta_text(
     l0, l1 = _finite_float(before_m.get("expected_leaks")), _finite_float(after_m.get("expected_leaks"))
     if l0 is not None and l1 is not None and (abs(l1 - l0) >= 0.05 or l1 > 0.0):
         parts.append(f"漏怪 {l0:.2f} → {l1:.2f}" if abs(l1 - l0) >= 0.05 else f"漏怪 {l1:.2f}")
-    if backend == "rust":
-        bp0, bp1 = _finite_float(before_m.get("boss_hp_pct")), _finite_float(after_m.get("boss_hp_pct"))
-        if bp0 is not None and bp1 is not None and (is_boss_wave or abs(bp1 - bp0) >= 0.01):
-            parts.append(f"首领剩血 {bp0:.0%} → {bp1:.0%}")
+    if backend in ("rust", "v040_prepfin"):
+        ds0, ds1 = _finite_float(before_m.get("boss_damage_share")), _finite_float(after_m.get("boss_damage_share"))
+        if ds0 is not None and ds1 is not None and (is_boss_wave or abs(ds1 - ds0) >= 0.01):
+            parts.append(f"本席首领伤害占比 {ds0:.0%} → {ds1:.0%}")
+        else:
+            bp0, bp1 = _finite_float(before_m.get("boss_hp_pct")), _finite_float(after_m.get("boss_hp_pct"))
+            if bp0 is not None and bp1 is not None and (is_boss_wave or abs(bp1 - bp0) >= 0.01):
+                parts.append(f"首领剩血 {bp0:.0%} → {bp1:.0%}")
         rl0, rl1 = _finite_float(before_m.get("rust_layers")), _finite_float(after_m.get("rust_layers"))
         if rl0 is not None and rl1 is not None and abs(rl1 - rl0) >= 0.1:
             parts.append(f"叠层估值 {rl0:.1f} → {rl1:.1f}")
@@ -2296,17 +2385,20 @@ def _format_variant_verdict(
     if not parts:
         return "与当前摆位战果及叠层基本持平"
     body = "，".join(parts)
-    harm = (
-        -delta_win,
-        delta_leaks,
-        delta_hp,
-        delta_boss,
-        -delta_stack,
+    # Lexicographic verdict aligned with prediction_score priority:
+    # (win_prob, -expected_leaks, -expected_hp_loss, -boss_hp_remaining, stack_score).
+    harm_axes = (
+        (-delta_win, 0.005),
+        (delta_leaks, 0.05),
+        (delta_hp, 0.1),
+        (delta_boss, 100.0),
+        (-delta_stack, 0.1),
     )
-    if harm[0] >= 0.005 or harm[1] >= 0.05 or harm[2] >= 0.1 or harm[3] >= 100.0 or (harm[0] >= 0 and harm[1] >= 0 and harm[4] >= 0.1):
-        return f"更差：{body}"
-    if harm[0] <= -0.005 or harm[1] <= -0.05 or harm[2] <= -0.1 or harm[3] <= -100.0 or harm[4] <= -0.1:
-        return f"更优：{body}"
+    for diff_val, thresh in harm_axes:
+        if diff_val >= thresh:
+            return f"更差：{body}"
+        if diff_val <= -thresh:
+            return f"更优：{body}"
     return body
 
 
@@ -2332,20 +2424,29 @@ def _summarize_counterfactual(
             -float(v.get("delta_stack") or 0.0),
         )
 
+    def _significant_direction(harm: tuple[float, float, float, float, float], thresholds: tuple[float, ...]) -> int:
+        for val, thr in zip(harm, thresholds):
+            if val >= thr:
+                return 1
+            if val <= -thr:
+                return -1
+        return 0
+
     worst = max(legal_vs, key=_harm_score)
     best_alt = min(legal_vs, key=_harm_score)
     w_harm = _harm_score(worst)
     b_harm = _harm_score(best_alt)
+    combat_thresholds = (0.05, 0.2, 0.5, 5000.0)
 
-    # 显著战斗惩罚
-    if w_harm[0] >= 0.05 or w_harm[1] >= 0.2 or w_harm[2] >= 0.5 or w_harm[3] >= 5000.0:
-        return f"当前 {cur_desc} 明显占优：若「{worst['label']}」，{worst['verdict']}"
-    # 存在在 Python 5 种子下显著更优的备选（诚实告知口径差异或先验）
-    if b_harm[0] <= -0.05 or b_harm[1] <= -0.2 or b_harm[2] <= -0.5:
+    # 先检查是否存在显著优于当前摆位的合法对照，避免在已有更优解时误报“当前明显占优”
+    if _significant_direction(b_harm[:4], combat_thresholds) < 0:
         return (
             f"Python 5 种子对照显示「{best_alt['label']}」略优（{best_alt['verdict']}），"
             "当前摆位可能受 Rust 口径、防抖门控或神经网络先验影响"
         )
+    # 显著战斗惩罚
+    if _significant_direction(w_harm[:4], combat_thresholds) > 0:
+        return f"当前 {cur_desc} 明显占优：若「{worst['label']}」，{worst['verdict']}"
     # 战果相近但叠层明显占优
     if w_harm[4] >= 0.5:
         return f"当前 {cur_desc} 主要由站位叠层驱动：若「{worst['label']}」，叠层分降 {w_harm[4]:.1f}"

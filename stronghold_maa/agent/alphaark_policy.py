@@ -2043,10 +2043,10 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if rnd >= 15:
             if manual_hidden:
                 return manual_hidden, True
-            if manual_boss:
-                return manual_boss, True
             if auto_hidden:
                 return auto_hidden, False
+            if manual_boss:
+                return manual_boss, True
             if auto_boss:
                 return auto_boss, False
             return None, False

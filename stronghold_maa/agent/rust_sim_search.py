@@ -104,11 +104,21 @@ class Worker:
     def _stop(self):
         proc, self.proc = self.proc, None
         if proc is not None:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait(timeout=1)
-            proc.stdin.close()
-            proc.stdout.close()
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
 
     def close(self):
         self.cancel.set()
@@ -210,7 +220,10 @@ def close_all():
     with _guard:
         workers = list(_workers)
     for worker in workers:
-        worker.close()
+        try:
+            worker.close()
+        except Exception:
+            pass
 
 
 atexit.register(close_all)
@@ -237,7 +250,9 @@ def _active_manual_boss_override(
         rnd = int(round_num or 0)
     except (TypeError, ValueError):
         rnd = 0
-    return (mhb or mb) if rnd >= 15 else mb
+    # At R15, only hidden_boss_override overrides the auto-detected hidden boss;
+    # R14 boss_override must not clobber state.hidden_boss_id.
+    return mhb if rnd >= 15 else mb
 
 
 def observation(
@@ -267,7 +282,12 @@ def observation(
             q["boss"] = manual_boss
             q["_boss_override"] = True
         else:
-            boss = state.hidden_boss_id if q["round"] == 15 else state.boss_id
+            rnd = int(q.get("round") or 0)
+            boss = state.hidden_boss_id if rnd >= 15 else state.boss_id
+            if not boss and rnd >= 15:
+                boss = _active_manual_boss_override(
+                    14, boss_override=boss_override, hidden_boss_override=hidden_boss_override,
+                ) or state.boss_id
             if boss:
                 q["boss"] = boss
     if state.is_coop_mode:

@@ -612,8 +612,17 @@
       cards.push(renderMetricCard("预计掉血", prevStr, afterStr, d));
     }
 
-    // 4) Boss HP: STRICT unit separation between Rust `boss_hp_pct` (%) and Python `boss_hp_remaining` (raw HP)
-    if (lv("boss_hp_pct") !== null || rv("boss_hp_pct") !== null) {
+    // 4) Boss metrics: STRICT separation between Rust team damage share, Rust boss_hp_pct (%), and Python raw HP
+    if (lv("boss_damage_share") !== null || rv("boss_damage_share") !== null) {
+      const l = lv("boss_damage_share");
+      const r = rv("boss_damage_share");
+      const prevStr = leftUnmeasured ? "未单跑" : formatBossPct(l);
+      const afterStr = formatBossPct(r);
+      const lNorm = l !== null ? ((l >= 0 && l <= 1.0001) ? l * 100 : l) : null;
+      const rNorm = r !== null ? ((r >= 0 && r <= 1.0001) ? r * 100 : r) : null;
+      const d = (lNorm !== null && rNorm !== null) ? formatSignedDelta(rNorm - lNorm, "%", true, false) : null;
+      cards.push(renderMetricCard("本席首领伤害占比", prevStr, afterStr, d));
+    } else if (lv("boss_hp_pct") !== null || rv("boss_hp_pct") !== null) {
       const l = lv("boss_hp_pct");
       const r = rv("boss_hp_pct");
       const prevStr = leftUnmeasured ? "未单跑" : formatBossPct(l);

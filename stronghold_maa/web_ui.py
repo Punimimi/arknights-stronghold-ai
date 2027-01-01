@@ -6268,7 +6268,12 @@ class StrongholdWebController:
     def _get_layout_review_store(self) -> Any:
         from agent.layout_review import LayoutReviewStore
 
-        return LayoutReviewStore(base_root=self.root_dir)
+        store = getattr(self, "_layout_review_store", None)
+        if store is None or getattr(store, "_base_root_key", None) != self.root_dir:
+            store = LayoutReviewStore(base_root=self.root_dir)
+            store._base_root_key = self.root_dir
+            self._layout_review_store = store
+        return store
 
     def get_layout_review_history(
         self, *, limit: int = 60, match_id: str | None = None
