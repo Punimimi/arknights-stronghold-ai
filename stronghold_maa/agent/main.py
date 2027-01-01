@@ -55,6 +55,7 @@ from agent.model_registry import (
     CARRY_V4_PREFERRED,
     COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
     NATIVE_IDS,
+    normalize_model_id,
     reserved_onnx_name,
 )
 from agent.onnx_brain import (
@@ -80,7 +81,7 @@ from agent.onnx_brain import (
 from agent.strategy_catalog import STRATEGY_LABELS, format_strategy_label
 from env import NON_ELITE_EQUIPS
 from recruitment import TARGET_ITEMS, first_covenant, rank_recruitment_targets
-from agent.coop_emotes import EVENTS as EMOTE_EVENTS, BattlePanel, Emote, EmoteTracker
+from agent.coop_emotes import EVENTS as EMOTE_EVENTS, TEAM_EVENTS as EMOTE_TEAM_EVENTS, BattlePanel, Emote, EmoteTracker
 from agent.manual_control import RESUME_COMMANDS, manual_settings, pause_automation, read_control
 from agent.coop_support import (
     BLOODWOLF_SUPPORTED_SET,
@@ -2182,6 +2183,8 @@ class StrongholdAgentController:
         self.unit_equipped_items: dict[str, list[str]] = {}
         self._swaps_done_by_round: dict[int, int] = {}
         self._deferred_deploy_slots: set[int] = set()
+        self._pre_ready_shop_recheck_round: Any = None
+        self._pre_ready_shop_recheck_count: int = 0
         from .live_restart import TurnMonitor
         self._turn_monitor = TurnMonitor()
         self._live_restart_enabled = False
@@ -2253,6 +2256,7 @@ class StrongholdAgentController:
         self._last_strategy_cands: list[str] = []
         self._last_reward_info: dict[str, Any] | None = None
         self._play_mode: str = PLAY_MODE_SOLO
+        self._task_mode: str = self._detect_initial_task_mode()
         self._opening_handoff_source: str | None = None
         self._match_alphaark_handoff_model: str | None = None
         self._match_alphaark_handoff_reason: str = ""
@@ -2639,6 +2643,49 @@ class StrongholdAgentController:
                 "equips": list(eq_src),
             }
         return out
+
+    @staticmethod
+    def _normalize_task_mode(task_mode: Any) -> str:
+        val = str(task_mode or "").strip().lower()
+        return val if val in ("auto", "advisor", "single", "dry", "check") else ""
+
+    @classmethod
+    def _detect_initial_task_mode(cls) -> str:
+        env_mode = cls._normalize_task_mode(os.environ.get("STRONGHOLD_TASK_MODE"))
+        if env_mode:
+            return env_mode
+        argv = list(getattr(sys, "argv", ()) or ())
+        if argv:
+            prog = Path(str(argv[0])).name.lower()
+            if prog == "run_live.py" or prog.startswith("run_live."):
+                for i, tok in enumerate(argv[1:], start=1):
+                    if tok == "--mode" and i + 1 < len(argv):
+                        return cls._normalize_task_mode(argv[i + 1])
+                    if tok.startswith("--mode="):
+                        return cls._normalize_task_mode(tok.split("=", 1)[1])
+        return ""
+
+    def set_task_mode(self, task_mode: Any) -> str:
+        """设置控制器当前任务模式（'auto' / 'advisor' / 'single' / 'dry' / 'check' 或空字符串）。"""
+        self._task_mode = self._normalize_task_mode(task_mode)
+        return self._task_mode
+
+    def _sync_task_mode_from_cfg(self, cfg: dict[str, Any] | None) -> str:
+        """从单步运行参数同步任务模式（显式 mode 优先，未指定时识别 Stronghold_AutoPlay 全自动特征）。"""
+        if not isinstance(cfg, dict):
+            return self._task_mode
+        explicit = self._normalize_task_mode(cfg.get("mode"))
+        if explicit:
+            self._task_mode = explicit
+            return self._task_mode
+        if (
+            not self._task_mode
+            and cfg.get("auto_recover") is True
+            and cfg.get("auto_ready", True) is True
+            and not cfg.get("dry_run")
+        ):
+            self._task_mode = "auto"
+        return self._task_mode
 
     def set_play_mode(self, play_mode: Any) -> str:
         """设置控制器当前对局模式（'solo' 或 'coop'）；单人默认保持 'solo'。"""
@@ -3615,6 +3662,16 @@ class StrongholdAgentController:
             if isinstance(getattr(self, "_last_hand_advice", None), dict)
             else None
         )
+        try:
+            from agent.battle_advisor import is_hand_advice_enabled_for_owner
+
+            hand_advice_enabled = is_hand_advice_enabled_for_owner(self)
+        except Exception:
+            hand_advice_enabled = True
+        if not hand_advice_enabled:
+            self._last_hand_advice = None
+            self._advisor_advice_cache = None
+            hand_advice = None
         exusiai_mood = str(getattr(self, "_exusiai_mood", "idle") or "idle")
 
         if perception_mode != "packet_fast" and not unrecognized_check and brain is not None:
@@ -3629,19 +3686,27 @@ class StrongholdAgentController:
                     try:
                         board_map = self._build_board_advisor_mapping()
                         if board_map:
+                            pred_kwargs: dict[str, Any] = {
+                                "wave_enemy_key": wave_key,
+                                "hp": ocr_hp,
+                                "round_num": ocr_round,
+                                "live_state": self,
+                            }
+                            if hasattr(brain, "_resolve_effective_boss_id"):
+                                eff_boss_id, boss_ovr = brain._resolve_effective_boss_id(ocr_round, self, st)
+                                if boss_ovr and eff_boss_id:
+                                    pred_kwargs["boss_id"] = eff_boss_id
                             pred_obj = advisor.predict_battle(
                                 brain.env,
                                 board_map,
-                                wave_enemy_key=wave_key,
-                                hp=ocr_hp,
-                                round_num=ocr_round,
-                                live_state=self,
+                                **pred_kwargs,
                             )
                             battle_prediction = pred_obj.to_dict()
                     except Exception:
                         pass
                 if (
-                    hand_advice is None
+                    hand_advice_enabled
+                    and hand_advice is None
                     and st is not None
                     and getattr(st, "is_rest_phase", False) is True
                     and ocr_round is not None
@@ -3713,8 +3778,12 @@ class StrongholdAgentController:
                             hand_advice = dict(cached_adv[1])
                         else:
                             adv_obj = advisor.advise_hand_play(brain, self, st)
-                            hand_advice = adv_obj.to_dict()
-                            self._advisor_advice_cache = (adv_fp, dict(hand_advice))
+                            if adv_obj is not None:
+                                hand_advice = adv_obj.to_dict()
+                                self._advisor_advice_cache = (adv_fp, dict(hand_advice))
+                            else:
+                                hand_advice = None
+                                self._advisor_advice_cache = None
                     except Exception:
                         pass
             try:
@@ -3731,11 +3800,14 @@ class StrongholdAgentController:
 
         boss_view = st is not None and ocr_round in (14, 15)
         right_goal = self.geo.overlay_right_goal(w, h) if boss_view else ""
+        raw_layout_rerank = getattr(brain, "last_layout_rerank", None) if brain is not None else None
+        layout_rerank = dict(raw_layout_rerank) if isinstance(raw_layout_rerank, dict) else None
         return {
             "ts": round(time.time(), 3),
             "updated_at": time.strftime("%H:%M:%S"),
             "phase": phase_str,
             "decision": dict(getattr(brain, "last_decision", {})),
+            "layout_rerank": layout_rerank,
             "patch_version": "2.8.01",
             "is_v7": bool(brain.is_v7_tile_model) if brain is not None else False,
             "perception_mode": perception_mode,
@@ -3743,6 +3815,11 @@ class StrongholdAgentController:
             "packet_trace": packet_trace,
             "battle_prediction": battle_prediction,
             "hand_advice": hand_advice,
+            "coop_teammates": (
+                dict(self._last_coop_teammates)
+                if isinstance(getattr(self, "_last_coop_teammates", None), dict)
+                else None
+            ),
             "exusiai_mood": exusiai_mood,
             "match": {
                 "decision_mode": (getattr(brain, "decision_mode", None)
@@ -5816,7 +5893,7 @@ class StrongholdAgentController:
         """让抓包模式的「三合一免费晋升三选一」跨步骤保持识别，并把候选卡规整到屏幕右起 3 格。
 
         - 引擎 sidecar 已经透出 note/options/picked 时，in_promo_pick 由协议直接置位；
-        - 老快照没有这些字段时，按「1 至 3 张同阶 0 金干员」的卡片形态兜底识别；
+        - 老快照没有这些字段时，按「1~3 张同阶 0 金干员」的卡片形态兜底识别；
         - 不管哪条路，都要按物理槽位 3/4/5 重新生成点击点与卡面矩形，不能沿用旧槽位坐标。
         """
         if not st.is_rest_phase or not st.shop_expanded:
@@ -6252,64 +6329,25 @@ class StrongholdAgentController:
         used_cells: set[tuple[int, int]],
         safe_fallback_cells: list[tuple[int, int, str]],
     ) -> list[tuple[int, int, str]]:
-        """按召唤物地形限制（MELEE/RANGED/ALL）与召唤者邻近偏好筛选合法空棋盘格。"""
-        pos = str(summon_meta.get("position") or "ALL").upper()
-        owners = set(str(x) for x in (summon_meta.get("owners") or ()))
-        prefer_near = bool(summon_meta.get("preferNearOwner", False) or summon_meta.get("ownerRangeOnly", False))
-        owner_cells = [cell for cell, nm in self.board_unit_records.items() if nm in owners]
-        in_range: set[tuple[int, int]] | None = None
-        if summon_meta.get("ownerRangeOnly"):
-            # 狼群、樱桃三号、流形等受召唤者实际攻击范围限制，光按距离会选到背后。
-            from combat_sim import compute_attack_cells
-            from env import UnitInst
+        """按单一事实源地形、激活射击台 noSummon、4 邻/召唤者范围限制与纯物理三角色选格定朝向。"""
+        from .summon_deploy import select_summon_candidates
 
-            in_range = set()
-            for cell in owner_cells:
-                meta = self.board_unit_meta.get(cell) or {}
-                facing = meta.get("facing")
-                spec = brain.env.catalog.operators.get(self.board_unit_records[cell])
-                if spec is None or meta.get("uncertain") or facing not in ("up", "down", "left", "right"):
-                    continue
-                combat = UnitInst(spec=spec, elite=bool(meta.get("elite"))).to_combat_spec()
-                in_range.update(compute_attack_cells(*cell, combat.range_offsets, facing))
-            if not in_range:
-                return []
-
-        map_data = getattr(getattr(brain, "env", None), "map_data", None)
-        tiles = getattr(map_data, "tiles", {}) or {}
-        blocked_all = used_cells | set(self.board_unit_records) | set(self.summon_board_cells)
-        scored: list[tuple[float, int, int, str]] = []
-
-        for (col, row), tile in tiles.items():
-            if not (0 <= col <= 6 and 0 <= row <= 3):
-                continue
-            if (col, row) in blocked_all or (in_range is not None and (col, row) not in in_range):
-                continue
-            if not getattr(tile, "deployable", True):
-                continue
-            is_high = bool(getattr(tile, "is_high", False))
-            if pos == "RANGED" and not is_high:
-                continue
-            if pos == "MELEE" and is_high:
-                continue
-            dist_score = 0.0
-            if owner_cells:
-                min_d = min(abs(col - oc) + abs(row - orow) for oc, orow in owner_cells)
-                if prefer_near:
-                    # 优先召唤者周围 4 格（距离 1）与近邻（距离 2）
-                    dist_score = max(0.0, 20.0 - 4.0 * float(min_d))
-                    if min_d == 1:
-                        dist_score += 8.0
-                else:
-                    dist_score = max(0.0, 6.0 - float(min_d))
-            # 近战阻挡型召唤物偏前排 (col 2..4)，远程/增益型偏后排高台 (col 0..3)
-            base_blk = int(summon_meta.get("baseBlock") or 0)
-            col_pref = (4.0 - abs(col - 3.0)) if base_blk >= 1 else (3.5 - abs(col - 1.5))
-            scored.append((dist_score + col_pref, col, row, "right"))
-
-        scored.sort(key=lambda x: (x[0], -x[1], -x[2]), reverse=True)
-        # 上面的遍历已经覆盖所有地图合法格，不能再从通用坐标表补回障碍或占用格。
-        return [(c, r, f) for _, c, r, f in scored]
+        map_id = str(
+            getattr(self, "match_map_id", "")
+            or getattr(self, "_manual_map_id", "")
+            or getattr(getattr(getattr(brain, "env", None), "map_data", None), "map_id", "")
+            or ""
+        )
+        return select_summon_candidates(
+            brain=brain,
+            summon_meta=summon_meta,
+            board_unit_records=self.board_unit_records,
+            board_unit_meta=self.board_unit_meta,
+            summon_board_cells=self.summon_board_cells,
+            used_cells=used_cells,
+            map_id=map_id,
+            data_dir=getattr(self, "data_dir", None),
+        )
 
     def _deploy_bench_summons(
         self,
@@ -8198,18 +8236,24 @@ class StrongholdAgentController:
 
     def check_coop_emote(self, image: Any) -> Emote | None:
         # Manual control was polled first. No additional OCR, disk reads or
-        # screenshots when all three triggers are off.
+        # screenshots when all triggers are off.
         self._emotes.pending = None
         slots = self._last_control_preferences.get("coop_emotes")
         if not slots or not any(slots.values()):
             return None
         rd = self._coop_emote_round()
-        if not rd or rd <= self._emotes.last_result or self._watching_teammate(image):
+        if not rd or rd < self._emotes.last_result or self._watching_teammate(image):
             return None
         panel = BattlePanel.read(image, self.vision)
         if panel is None:
             return None
-        return self._emotes.observe(panel, rd, slots)
+        team_outcome = None
+        bridge = self._packet_bridge
+        if bridge is not None and hasattr(getattr(bridge, "pf", None), "state"):
+            fn = getattr(bridge.pf.state, "coop_round_outcome", None)
+            if callable(fn):
+                team_outcome = fn(rd)
+        return self._emotes.observe(panel, rd, slots, team_outcome=team_outcome)
 
     def execute_coop_emote(self, context: Any) -> bool:
         intent, self._emotes.pending = self._emotes.pending, None
@@ -8223,7 +8267,7 @@ class StrongholdAgentController:
             mc = self.read_manual_control()
             self.match_loop_settings(mc)
             if (mc.get("control_unavailable") or mc["paused"] or mc["pending_commands"]
-                    or mc["coop_emotes"][intent.event] != intent.slot
+                    or mc["coop_emotes"].get(intent.event) != intent.slot
                     or self._coop_emote_round() != intent.round_num
                     or getattr(tasker, "stopping", False) is True):
                 raise _AutoInputStopped("已接管、回合或自动表情设置已变化")
@@ -8237,7 +8281,9 @@ class StrongholdAgentController:
             if frame is None or self._watching_teammate(frame):
                 return None
             panel = BattlePanel.read(frame, self.vision)
-            if panel is None or panel.event() != intent.event:
+            if panel is None:
+                return None
+            if intent.event not in EMOTE_TEAM_EVENTS and panel.event() != intent.event:
                 return None
             return panel, frame.shape[:2]
 
@@ -12222,6 +12268,7 @@ class StrongholdAgentController:
         self._packet_trace = None
         self._last_battle_prediction = None
         self._last_hand_advice = None
+        self._last_coop_teammates = None
         self._exusiai_mood = "idle"
         self._advisor_advice_cache = None
         for br in self._brains.values():
@@ -12247,19 +12294,32 @@ class StrongholdAgentController:
             pass
         return None
 
-    def _read_settlement_result(self, context: Any, image: Any) -> str:
-        """只承认本帧左侧明确的本人结算标题，不能把「操作完成」算作通关。"""
+    def _read_settlement_result(self, context: Any, image: Any) -> str | None:
+        """空串表示未见个人标题，None 表示有歧义，不能以队伍结果覆盖。"""
         labels = self.vision.settlement_labels(context, image, "title")
         titles = ("模拟完成", "模拟中断")
         hits = [(text, b) for text, b in labels if text in titles]
         if hits:
-            return hits[0][0] if len(hits) == 1 and hits[0][1].score >= .85 else ""
+            return hits[0][0] if len(hits) == 1 and hits[0][1].score >= .85 else None
         # OCR may have split a single title across adjacent boxes.
         joined = "".join(text for text, _ in labels)
-        if (joined in titles and all(b.score >= .85 for _, b in labels)
-                and self.vision._opening_button(labels, joined)):
-            return joined
+        if joined in titles:
+            if all(b.score >= .85 for _, b in labels) and self.vision._opening_button(labels, joined):
+                return joined
+            return None
         return ""
+
+    def _can_credit_team_clear(self, image: Any) -> bool:
+        # 只有本局确认过休整回合才清零启动保护。等待超时本身不能证明参与了本局。
+        if (self._initial_report_until or self._last_turn_round != 15
+                or self._watching_teammate(image, is_coop=True)):
+            return False
+        bridge = self._packet_bridge
+        state = (getattr(getattr(bridge, "pf", None), "state", None)
+                 if bridge is not None else self._last_live_state)
+        hp = getattr(state, "hp", None)
+        return (getattr(state, "round_num", None) == 15 and type(hp) is int and hp > 0
+                and not getattr(state, "is_spectating", False))
 
     def _record_settlement(self, res_label: str, play_mode: str, hold_report: bool) -> None:
         """一局只记一次，战报按钮晚到时允许下一帧重试。"""
@@ -12300,14 +12360,18 @@ class StrongholdAgentController:
             return "", None, "not_coop"
         # After the personal report the team screen has no reliable personal title.
         team_page = team and self._match_settled
+        button = None
         if team_page:
             result = self._match_results[-1] if self._match_results else ""
         else:
             result = self._read_settlement_result(context, image)
+            if team and result == "" and self._can_credit_team_clear(image):
+                button = self.vision.team_clear_home(context, image)
+                if button is not None:
+                    result = "模拟完成"
         if not team_page and not result:
             return "", None, "personal_report_unconfirmed" if personal else "settlement_unconfirmed"
-        button = None
-        if auto_next or team_page:
+        if button is None and (auto_next or team_page):
             label = "下一步" if personal else "返回主页"
             button = self.vision.settlement_button(context, image, label)
             if button is None and (personal or team):
@@ -12610,6 +12674,7 @@ class StrongholdAgentController:
 
     def _effective_model_path(self, mode: str, path: str, focus: str | None) -> str:
         """Resolve per-match routes only after validating the original launcher parameters."""
+        path = normalize_model_id(path)
         if (mode == "onnx" and path and path == self._opening_handoff_source
                 and self._match_alphaark_handoff_model):
             return self._match_alphaark_handoff_model
@@ -12704,7 +12769,7 @@ class StrongholdAgentController:
             money >= _closeout_cost 且商店剩余未买干员 >= 3；
           - 动作：点击右上角主动策略图标（若有二次确认按钮一并确认），重新截图同步商店与备战席，消耗重置为 9。
         """
-        if eff_strategy != "band_closeout" or not self.read_manual_control().get("auto_commander_skill", True):
+        if eff_strategy != "band_closeout" or not self.read_manual_control().get("auto_commander_skill", False):
             return False, ""
         cur_round = int(st.round_num or self._last_turn_round or 1)
         if self._closeout_used_round == cur_round:
@@ -13472,6 +13537,7 @@ class StrongholdAgentController:
         difficulty_mode: str | None = None,
     ) -> OnnxStrongholdBrain:
         norm_mode = self._normalize_brain_mode(mode)
+        model_path = normalize_model_id(model_path)
         if reserved_onnx_name(str(model_path)) and (
                 model_path not in NATIVE_IDS
                 or norm_mode != "onnx"
@@ -14697,7 +14763,7 @@ class StrongholdAgentController:
                     "source": "packet_fast_decision_active",
                 }
             if image is not None and hasattr(bridge, "clear_stale_ready_if_visible"):
-                bridge.clear_stale_ready_if_visible(image, self.vision)
+                bridge.clear_stale_ready_if_visible(image, self.vision, context=context)
             if hasattr(bridge, "waiting_for_manual_ready") and bridge.waiting_for_manual_ready() is True:
                 self._live_waiting("手动就绪")
                 return False, {
@@ -15316,6 +15382,7 @@ class StrongholdAgentController:
     def _execute_rest_turn_checked(self, context, controller, raw_param):
         cfg = self._parse_param(raw_param)
         dry_run = bool(cfg.get("dry_run", False))
+        self._sync_task_mode_from_cfg(cfg)
         self._verify_locked_runtime_cfg(
             cfg,
             action_name="Stronghold_ExecuteRestTurn",
@@ -16092,6 +16159,7 @@ class StrongholdAgentController:
                 _click_ready_and_confirm()
 
     def _run_rest_turn(self, context, controller, cfg):
+        self._sync_task_mode_from_cfg(cfg)
         brain_mode = self._normalize_brain_mode(cfg.get("brain") or "onnx")
         model_path = str(cfg.get("model_path") or "models/best.onnx")
         focus_faction = str(cfg.get("focus_faction") or "").strip() or None
@@ -19181,23 +19249,6 @@ class StrongholdAgentController:
                                         self._rebuild_unit_equipped_items(fb_name)
                         break
 
-            # ── 阶段 B1.5：待部署区召唤物免费上场（不消耗干员部署上限，白嫖破甲/护盾/阻挡并释放整备格防满手牌！）──
-            b_sum = _coop_post_shop_budget()
-            if not (b_sum is not None and b_sum["remaining_sec"] < 8.0) and not model_only and not shared_only and len(failed_slots) < 2 and (not dry_run) and (not bench_locked_deploy) and self.live_bench_summon_slots:
-                dep_sum_cnt, cur_shop_expanded, cur_occ_sum = self._deploy_bench_summons(
-                    actor,
-                    brain,
-                    safe_fallback_cells=safe_fallback_cells,
-                    cur_occ=cur_occ,
-                    shop_expanded=cur_shop_expanded,
-                    dry_run=dry_run,
-                    max_summons=3,
-                    deployment=deployment,
-                )
-                cur_occ = cur_occ_sum
-                if dep_sum_cnt > 0:
-                    _safe_print(f"  [召唤物部署完成] 共免费部署 {dep_sum_cnt} 个待部署区召唤物上场")
-
             # ── 阶段 B2：首领回合（R14–R15）已在场干员全员前压 ──
             boss_rnd = int(st.round_num or self._last_turn_round or 0)
             b_boss = _coop_post_shop_budget()
@@ -19221,6 +19272,23 @@ class StrongholdAgentController:
                 )
                 self._boss_push_done_round = boss_rnd
                 _safe_print(f"  [首领前压] R{boss_rnd} 共前移 {n_mv} 名在场干员")
+
+            # ── 阶段 B2.5：干员最终摆位与换位彻底完成后，免费部署待部署区召唤物（解除 not model_only 阻断）──
+            b_sum = _coop_post_shop_budget()
+            if not (b_sum is not None and b_sum["remaining_sec"] < 8.0) and not shared_only and len(failed_slots) < 2 and (not dry_run) and (not bench_locked_deploy) and self.live_bench_summon_slots:
+                dep_sum_cnt, cur_shop_expanded, cur_occ_sum = self._deploy_bench_summons(
+                    actor,
+                    brain,
+                    safe_fallback_cells=safe_fallback_cells,
+                    cur_occ=cur_occ,
+                    shop_expanded=cur_shop_expanded,
+                    dry_run=dry_run,
+                    max_summons=3,
+                    deployment=deployment,
+                )
+                cur_occ = cur_occ_sum
+                if dep_sum_cnt > 0:
+                    _safe_print(f"  [召唤物部署完成] 共免费部署 {dep_sum_cnt} 个待部署区召唤物上场")
 
             # 部署/换人/前压完成后：先仅点击本回合有操作记忆的格位回核干员名并自动纠偏，若检出实机异常则立即触发主动修复闭环并复核，再补查其余未确认格位进入穿装
             if not dry_run and not shared_only:
@@ -19343,6 +19411,66 @@ class StrongholdAgentController:
                     f"  [部署耗时] R{self._round_log_tag(st)} 部署、回核和穿装共{time.perf_counter() - deploy_started:.2f}s "
                     f"OCR={self.vision.ocr_seconds - deploy_ocr:.2f}s/{self.vision.ocr_calls - deploy_calls}次"
                 )
+
+            # 确认准备前强制要求：必须在商店展开状态下做一次识别，检查是否还需继续操作
+            pre_ready_rnd = self._state_round_token(st)
+            if self._pre_ready_shop_recheck_round != pre_ready_rnd:
+                self._pre_ready_shop_recheck_round = pre_ready_rnd
+                self._pre_ready_shop_recheck_count = 0
+            b_pre = _coop_post_shop_budget()
+            if (
+                not dry_run
+                and auto_ready
+                and not mc_end["paused"]
+                and not mc_end["pause_before_ready"]
+                and not (b_pre is not None and b_pre["remaining_sec"] < 3.5)
+                and self._pre_ready_shop_recheck_count < 2
+                and actor is not None
+            ):
+                if not cur_shop_expanded and hasattr(actor, "ensure_shop_open"):
+                    actor.ensure_shop_open(False)
+                    cur_shop_expanded = True
+                    actor._sleep(160)
+                pre_img = _capture_frame()
+                if pre_img is not None and getattr(pre_img, "size", 0) > 0:
+                    pre_st = self.read_live_state(context, pre_img, read_shop=True, k=ui_scale)
+                    if pre_st.is_rest_phase and not pre_st.is_ready and not pre_st.is_battle and not pre_st.shop_expanded:
+                        if hasattr(actor, "ensure_shop_open"):
+                            actor.ensure_shop_open(False)
+                            actor._sleep(200)
+                            pre_img2 = _capture_frame()
+                            if pre_img2 is not None and getattr(pre_img2, "size", 0) > 0:
+                                pre_st = self.read_live_state(context, pre_img2, read_shop=True, k=ui_scale)
+                    need_more_ops = False
+                    if pre_st.in_promo_pick:
+                        need_more_ops = True
+                    elif pre_st.is_rest_phase and not pre_st.is_ready and not pre_st.is_battle and pre_st.shop_expanded:
+                        try:
+                            brain.sync_live_state(pre_st, map_id=None if "map_id" in locked_deploy else self.match_map_id)
+                            self._reconcile_live_state_with_locks(pre_st, brain)
+                            if hasattr(brain, "decide"):
+                                act_pre, _ = brain.decide(pre_st, blocked_actions=blocked_actions)
+                                if isinstance(act_pre, int) and act_pre not in (ACT_END_TURTLE, ACT_END_BALANCED, ACT_END_FRONTPUSH):
+                                    need_more_ops = True
+                        except Exception:
+                            need_more_ops = False
+                    if need_more_ops:
+                        self._pre_ready_shop_recheck_count += 1
+                        self._save_ai_memory_snapshot(phase="准备前展开复核回流", ui_scale=ui_scale, min_interval=0.0)
+                        _safe_print(
+                            f"  [准备前展开复核] R{self._round_log_tag(pre_st)} 展开商店识别后仍需继续操作，"
+                            f"取消就绪返回主循环（第 {self._pre_ready_shop_recheck_count}/2 次）"
+                        )
+                        return {
+                            "engine": brain.active_engine_name,
+                            "posture": chosen_posture,
+                            "actions": actions_taken,
+                            "gestures": len(actor.history) if actor else 0,
+                            "pre_ready_rescan": True,
+                        }
+                    _safe_print(
+                        f"  [准备前展开复核] R{self._round_log_tag(pre_st)} 已在商店展开状态下完成识别，确认无需继续操作"
+                    )
 
             self._ready_after_deployment(context, controller, cfg, actor, st, auto_ready,
                                          dry_run, ui_scale, _still_in_rest, _capture_frame)

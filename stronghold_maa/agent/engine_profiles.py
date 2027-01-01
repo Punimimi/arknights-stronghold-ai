@@ -8,12 +8,12 @@ import json
 from pathlib import Path
 import stat
 
-from .model_registry import NATIVE_PROFILES, UNIFIED_CARRY_ID, UNIFIED_METAV3_ID
+from .model_registry import ALPHAARK_R4GAIN_ID, NATIVE_PROFILES, UNIFIED_CARRY_ID, UNIFIED_METAV3_ID
 
 APP = Path(__file__).resolve().parents[1]
 ENGINE = APP / "bin" / "stronghold_engine_cpu.exe"
 REGISTRY = APP / "alphaark" / "engine_profiles.json"
-ENGINE_SHA256 = "f4e5c3fdbcdc0efcfafb2dfd7de82af6da07ee1a48813d71817f8a7a7863f1ea"
+ENGINE_SHA256 = "9c3b57b507b40bd309815d3b304f721ead5fbf3b342258b9540b9942ddc93710"
 REGISTRY_SHA256 = "795003968a71ee50f2cdaccf9c86bf8fc99b0b2618163114c416718fbd092968"
 DAMAZTIC_SHA256 = "af229e7814ff4aab0a48d4a7f293a69a59e31b89dcc817a98322cb35c5ab6ea8"
 PROFILE = "engine_profile.json"
@@ -60,7 +60,8 @@ def _registry(path: Path, expected: str, signature):
     if hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("统一引擎配置表摘要不符")
     reg = json.loads(raw)
-    if reg.get("schema") != 1 or not set(NATIVE_PROFILES) <= reg["profiles"].keys():
+    required = set(NATIVE_PROFILES) - {ALPHAARK_R4GAIN_ID}
+    if reg.get("schema") != 1 or not required <= reg["profiles"].keys():
         raise ValueError("统一引擎配置表与工作台不匹配")
     return reg
 

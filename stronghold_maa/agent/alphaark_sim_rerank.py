@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
+import sys
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -19,6 +20,16 @@ DEFAULT_LAYOUT_VALIDATION_TOP_K = 3
 COOP_LAYOUT_SECONDS = 1.0
 COOP_LAYOUT_EVALS = 40
 LEVEL_LABELS = {"auto": "自动", "fast": "快速", "balanced": "均衡", "deep": "深入"}
+VALID_SIM_RERANK_BACKENDS: tuple[str, ...] = ("rust", "python")
+VALID_LAYOUT_REPOSITION_MODES: tuple[str, ...] = ("stable", "high_round_free", "free")
+DEFAULT_POLICY_PREFS: dict[str, Any] = {
+    "sim_rerank_backend": "rust",
+    "boss_deep_search": True,
+    "boss_override": "",
+    "hidden_boss_override": "",
+    "layout_reposition_mode": "stable",
+}
+_POLICY_PREF_KEYS: frozenset[str] = frozenset(DEFAULT_POLICY_PREFS.keys())
 PREFERENCE_LABELS = {
     "combat": "战斗优先",
     "balanced": "均衡 · 零漏优先叠层",
@@ -103,6 +114,98 @@ def normalize_defer_placement(value: Any) -> bool:
     return bool(value)
 
 
+def normalize_sim_rerank_backend(value: Any) -> str:
+    val = str(value or "rust").strip().lower()
+    return val if val in VALID_SIM_RERANK_BACKENDS else "rust"
+
+
+def normalize_boss_deep_search(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    return True
+
+
+def normalize_boss_override_id(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or text.lower() in {"auto", "none", "null"}:
+        return ""
+    return text
+
+
+def normalize_layout_reposition_mode(value: Any) -> str:
+    val = str(value or "stable").strip().lower()
+    return val if val in VALID_LAYOUT_REPOSITION_MODES else "stable"
+
+
+def should_zero_reposition_penalties(
+    reposition_mode: Any,
+    *,
+    round_num: int,
+    is_boss_wave: bool = False,
+) -> bool:
+    mode = normalize_layout_reposition_mode(reposition_mode)
+    if mode == "free":
+        return True
+    if mode == "high_round_free":
+        try:
+            rnd = int(round_num or 0)
+        except (TypeError, ValueError):
+            rnd = 0
+        return bool(rnd >= 10 or is_boss_wave)
+    return False
+
+
+def extract_policy_rerank_prefs(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    src = raw if isinstance(raw, Mapping) else {}
+    return {
+        "sim_rerank_backend": normalize_sim_rerank_backend(src.get("sim_rerank_backend")),
+        "boss_deep_search": normalize_boss_deep_search(src.get("boss_deep_search")),
+        "boss_override": normalize_boss_override_id(src.get("boss_override")),
+        "hidden_boss_override": normalize_boss_override_id(src.get("hidden_boss_override")),
+        "layout_reposition_mode": normalize_layout_reposition_mode(src.get("layout_reposition_mode")),
+    }
+
+
+def read_uabq_policy_prefs(prefs_path: Path | str | None = None) -> dict[str, Any]:
+    """Read policy/rerank preference keys safely with backward-compatible defaults."""
+    resolved = (
+        Path(prefs_path)
+        if prefs_path is not None
+        else (Path(__file__).resolve().parents[1] / "config" / "uabq_gf_prefs.json")
+    )
+    loaded: dict[str, Any] = {}
+    pkg = __package__ or "agent"
+    mod = sys.modules.get(f"{pkg}.uabq_gf_runtime") or sys.modules.get("agent.uabq_gf_runtime")
+    if mod is not None:
+        fn = getattr(mod, "load_uabq_gf_prefs", None)
+        if callable(fn):
+            try:
+                res = fn(resolved)
+                if isinstance(res, Mapping):
+                    loaded = dict(res)
+            except Exception:
+                loaded = {}
+    if not (_POLICY_PREF_KEYS & set(loaded.keys())) and resolved.is_file():
+        try:
+            raw = json.loads(resolved.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, Mapping):
+                for key in _POLICY_PREF_KEYS:
+                    if key in raw:
+                        loaded[key] = raw[key]
+        except (OSError, ValueError, TypeError):
+            pass
+    return extract_policy_rerank_prefs(loaded)
+
+
 @dataclass
 class LayoutControl:
     """Per-observation controls. Never send callbacks or timestamps to the runner."""
@@ -134,7 +237,7 @@ class LayoutControl:
                 self.defer_placement = normalize_defer_placement(control.get("defer_placement_after_econ"))
                 self._defer_checked_at = now
             self._interrupted = bool(
-                control.get("paused") or control.get("pending_commands")
+                control.get("paused") or control.get("pending_commands") or control.get("control_unavailable")
                 or control.get("battle_sim_rerank", True) is not True
             )
         return self._interrupted
@@ -151,7 +254,11 @@ class LayoutControl:
             self.defer_placement = normalize_defer_placement(control.get("defer_placement_after_econ"))
         return bool(self.defer_placement)
 
-    def search_limits(self) -> tuple[int, float]:
+    def search_limits(self, *, boss_deep_search: bool = False) -> tuple[int, float]:
+        # On Boss waves with boss_deep_search enabled, force deep budget while
+        # preserving the short cooperative fallback when no round clock exists.
+        if boss_deep_search and (not self.is_coop or self.turn_started is not None):
+            return DEFAULT_LAYOUT_SEARCH_EVALS, DEFAULT_LAYOUT_SEARCH_SECONDS
         # Without a reliable round clock keep the short cooperative budget.
         if self.level == "fast" or (self.is_coop and (self.level == "auto" or self.turn_started is None)):
             return COOP_LAYOUT_EVALS, COOP_LAYOUT_SECONDS
@@ -159,16 +266,23 @@ class LayoutControl:
             return 160, 4.0
         return DEFAULT_LAYOUT_SEARCH_EVALS, DEFAULT_LAYOUT_SEARCH_SECONDS
 
-    def deadline(self, round_num: int, started: float, seconds: float) -> float:
+    def deadline(
+        self,
+        round_num: int,
+        started: float,
+        seconds: float,
+        *,
+        boss_deep_search: bool = False,
+    ) -> float:
         # Include the initial engine request. Stop starting new predictions a
         # little early because a combat already running cannot be interrupted.
-        budget = min(self.search_limits()[1], seconds)
+        budget = min(self.search_limits(boss_deep_search=boss_deep_search)[1], seconds)
         limit = started + budget - min(0.1, budget * 0.1)
         if not self.is_coop:
             return limit
         if self.turn_started is not None:
             turn_end = self.turn_started + coop_turn_prep_limit_sec(round_num)
-            limit = min(limit, turn_end)
+            limit = min(limit, turn_end - 12.)
         return limit
 
 
@@ -345,7 +459,8 @@ def evaluate_positional_stacking(
 ) -> dict[str, Any]:
     """数据驱动的站位叠层收益评估（严格依据 data/garrisons.json + combat_sim 实测目击/开技次数）。
 
-    R15 终局首领波不再计入叠层权重（打完即结算，自动交回纯战斗优先）。
+    R14 / R15 全部首领波（及显式标记的首领波）不再计入叠层权重，与 Rust 搜索引擎一致交回纯战斗优先，
+    避免为了贪叠层在首领波拆阵导致干员阵亡或漏血。
     """
     rnd = round_num
     if rnd is None:
@@ -354,7 +469,14 @@ def evaluate_positional_stacking(
             rnd = int(raw_r) if raw_r is not None else int(getattr(pred, "round_num", 1) or 1)
         except (TypeError, ValueError):
             rnd = 1
-    if rnd >= 15 or not placed:
+    st_map = state if isinstance(state, Mapping) else {}
+    is_boss_combat = (
+        rnd >= 14
+        or bool(st_map.get("is_boss_wave"))
+        or bool(st_map.get("boss_wave"))
+        or bool(str(st_map.get("boss") or "").strip())
+    )
+    if is_boss_combat or not placed:
         return {
             "score": 0.0,
             "improvable": False,
@@ -362,7 +484,7 @@ def evaluate_positional_stacking(
             "hub_uids": (),
             "hub_slots": (),
             "details": (),
-            "final_boss": rnd >= 15,
+            "final_boss": bool(is_boss_combat),
         }
 
     catalog = _load_stacking_catalog(data_root)
@@ -892,6 +1014,113 @@ def plan_move_cost(
     return cell_moves, in_place_turns
 
 
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _pair_after(data: Mapping[str, Any], key: str) -> float | None:
+    raw = data.get(key)
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        return _finite_float(raw[1])
+    return _finite_float(raw)
+
+
+def normalize_layout_rerank_summary(
+    meta: Mapping[str, Any],
+    *,
+    backend: str,
+    requested_backend: str,
+    fallback_reason: str = "",
+    boss_deep_search: bool = False,
+    reposition_mode: str = "stable",
+    boss_id: str = "",
+    is_boss_wave: bool = False,
+) -> dict[str, Any]:
+    """Ensure uniform top-level diagnostics keys for both Rust and Python rerankers."""
+    out = dict(meta)
+    picked = out.get("picked") if isinstance(out.get("picked"), Mapping) else None
+    search = out.get("search") if isinstance(out.get("search"), Mapping) else {}
+    validation = out.get("validation") if isinstance(out.get("validation"), Mapping) else {}
+    mode = str(out.get("mode") or "")
+    boss_context = bool(is_boss_wave or mode in {"solo_boss", "boss"})
+
+    win_prob: float | None = None
+    expected_leaks: float | None = None
+    expected_hp_loss: float | None = None
+    boss_hp_remaining: float | None = None
+
+    if out.get("reason") == "rust_search":
+        wp = _pair_after(search, "win")
+        if wp is None:
+            wp = _pair_after(search, "kill")
+        win_prob = round(wp, 4) if wp is not None else None
+        leaks = _pair_after(search, "leaks")
+        expected_leaks = round(leaks, 4) if leaks is not None else None
+        lp = _pair_after(search, "lp")
+        expected_hp_loss = round(lp, 2) if lp is not None else None
+        explicit_bhp = _finite_float(search.get("boss_hp_remaining"))
+        if explicit_bhp is not None:
+            boss_hp_remaining = round(max(0.0, explicit_bhp), 4)
+        else:
+            dmg = _pair_after(search, "damage")
+            if dmg is not None:
+                boss_hp_remaining = round(max(0.0, 1.0 - dmg), 4)
+            elif boss_context and win_prob is not None and win_prob >= 1.0:
+                boss_hp_remaining = 0.0
+    elif picked is not None:
+        wp = _finite_float(picked.get("win_prob"))
+        win_prob = round(wp, 4) if wp is not None else None
+        leaks = _finite_float(picked.get("expected_leaks"))
+        expected_leaks = round(leaks, 4) if leaks is not None else None
+        hp_loss = _finite_float(picked.get("expected_hp_loss"))
+        expected_hp_loss = round(hp_loss, 2) if hp_loss is not None else None
+        raw_bhp = _finite_float(picked.get("boss_hp_remaining"))
+        if raw_bhp is not None and (boss_context or raw_bhp > 0.0):
+            boss_hp_remaining = round(max(0.0, raw_bhp), 2)
+
+    raw_total = out.get("total_evals")
+    if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+        total_evals = max(0, raw_total)
+    else:
+        cand_evals = int(out.get("candidate_evals", 0) or 0)
+        search_evals = int(search.get("evals", 0) or 0)
+        val_evals = int(validation.get("evals", 0) or 0)
+        total_evals = cand_evals + search_evals + val_evals
+        if total_evals <= 0:
+            try:
+                total_evals = max(0, int(out.get("candidates", 0) or 0))
+            except (TypeError, ValueError):
+                total_evals = 0
+
+    try:
+        elapsed_ms = max(0, int(out.get("elapsed_ms", 0) or 0))
+    except (TypeError, ValueError):
+        elapsed_ms = 0
+
+    out.update({
+        "backend": str(backend or requested_backend or "python"),
+        "requested_backend": normalize_sim_rerank_backend(requested_backend),
+        "fallback_reason": str(fallback_reason or ""),
+        "win_prob": win_prob,
+        "expected_leaks": expected_leaks,
+        "expected_hp_loss": expected_hp_loss,
+        "boss_hp_remaining": boss_hp_remaining,
+        "changed": bool(out.get("changed", False)),
+        "elapsed_ms": elapsed_ms,
+        "total_evals": total_evals,
+        "boss_deep_search": bool(boss_deep_search),
+        "reposition_mode": normalize_layout_reposition_mode(reposition_mode),
+        "boss_id": normalize_boss_override_id(boss_id),
+    })
+    return out
+
+
 def format_layout_source(layout: Mapping[str, Any]) -> str:
     """引擎评分与后续推演是两套计数，未提供数量时只报来源。"""
     label = str(layout.get("source") or "AlphaArk")
@@ -918,6 +1147,22 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
     if not isinstance(meta, Mapping):
         return ""
     reason = str(meta.get("reason") or "").strip()
+    if reason == "rust_search":
+        data = meta["search"]
+        parts = [f"[Rust 四线程推演] {meta['elapsed_ms']}ms，模拟 {meta['total_evals']} 次"]
+        for key, label in (("win", "首领击杀率" if meta["mode"] == "solo_boss" else "无漏率"),
+                           ("kill", "击杀率"), ("lp", "损血"), ("leaks", "漏怪"),
+                           ("layers", "叠层"), ("damage", "伤害占比")):
+            pair = data.get(key)
+            if pair and not (key == "lp" and meta["mode"] == "solo_boss"):
+                parts.append(f"{label} {pair[0]} → {pair[1]}")
+        united = (data.get("unite") or {}).get("through")
+        if united:
+            parts.append(f"联防漏怪 {united[0]} → {united[1]}")
+        parts.append("切换阵型" if meta["changed"] else "保持原阵")
+        if (layout.get("front") or {}).get("moved"):
+            parts.append("叙拉古前排规则随后调整")
+        return "，".join(parts)
     if not meta.get("used"):
         if reason == "interrupted_or_reserve":
             return "[AlphaArk 战斗推演] 推演中断或预留操作时间，保留当前阵型"
@@ -925,6 +1170,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
             return "[AlphaArk 战斗推演] 已锁定召唤物及其所属干员，未完成朝向复核"
         if reason == "current_only":
             return "[AlphaArk 战斗推演] 推演预算已用完，保留当前阵型"
+        if reason == "search_timeout":
+            return "[Rust 四线程推演] 可用时间不足，沿用模型摆位"
         if reason == "engine_time":
             return "[AlphaArk 战斗推演] 生成候选已用完推演预算，沿用引擎摆位"
         if reason == "coop_expired":
@@ -951,6 +1198,8 @@ def format_layout_rerank_note(layout: Mapping[str, Any] | None) -> str:
 
     evaluated = meta.get("candidates")
     head = "[AlphaArk 战斗推演]"
+    if layout.get("rust_fallback"):
+        head += " Rust 不可用，回退 Python"
     if type(evaluated) is int and evaluated > 0:
         head += f" 评估 {evaluated} 组"
     if not any(key in meta for key in ("current_included", "search_before", "search", "picked_source")):

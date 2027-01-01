@@ -123,12 +123,6 @@ function fixedSlots(items, count, render) {
 
 function renderSupplies(mem) {
   const ocr = mem.ocr || {};
-  const activePreset = activePresetLive || (lastTaskStatus === "running" && mem.preset?.enabled ? mem.preset : null);
-  const presetTargetNames = new Set();
-  if (activePreset) {
-    (activePreset.units || []).forEach(u => presetTargetNames.add(u.name));
-    (activePreset.reserve_ops || []).forEach(n => presetTargetNames.add(n));
-  }
 
   const shopGrid = byId("memShopGrid");
   if (shopGrid && ocr.unrecognized_check) {
@@ -137,7 +131,6 @@ function renderSupplies(mem) {
     shopGrid.innerHTML = fixedSlots(mem.shop, 6, sc => {
       const name = sc.name || sc.synced_name || sc.ocr_name || "";
       const isConfirmed = sc.inspect_status === "confirmed";
-      const isPresetHit = Boolean(!sc.bought && name && presetTargetNames.has(name));
       if (!name && !sc.uncertain) return emptySlot(sc.slot);
       let cls = "slot-card";
       if (sc.bought) cls += " bought";
@@ -145,7 +138,6 @@ function renderSupplies(mem) {
       else if (sc.uncertain) cls += " warn";
       else if (isConfirmed) cls += " confirmed occ";
       else if (name) cls += " occ";
-      if (isPresetHit) cls += " is-preset-hit";
       const rawPrice = sc.cost !== null && sc.cost !== undefined
         ? sc.cost
         : (sc.synced_price !== null && sc.synced_price !== undefined ? sc.synced_price : sc.ocr_price);
@@ -155,8 +147,7 @@ function renderSupplies(mem) {
       const sub = sc.bought ? "已买/空" : (name ? `${kindVal === "equipment" ? "装备" : "干员"}${sc.synced_tier ? sc.synced_tier + "阶" : ""} · ${priceTxt}` : "空");
       const confTxt = sc.confidence ? `${Math.round(sc.confidence * 100)}%` : "";
       const tag2 = sc.avoid_blocked ? "避开" : (sc.uncertain ? `待查 ${confTxt}` : (isConfirmed ? `✓ ${covTxt || "已确认"}` : (covTxt || confTxt)));
-      const hitBadge = isPresetHit ? `<span class="slot-preset-tag">预设</span>` : "";
-      return `<div class="${cls}"><div class="slot-card-top"><span class="tnum">#${sc.slot}</span>${hitBadge}</div><b title="${escHtml(name || "空")}">${escHtml(name || "空")}</b><div class="tnum">${escHtml(sub)}</div><div class="slot-card-sub">${escHtml(tag2)}</div></div>`;
+      return `<div class="${cls}"><div class="slot-card-top"><span class="tnum">#${sc.slot}</span></div><b title="${escHtml(name || "空")}">${escHtml(name || "空")}</b><div class="tnum">${escHtml(sub)}</div><div class="slot-card-sub">${escHtml(tag2)}</div></div>`;
     });
   }
 
@@ -186,7 +177,6 @@ function renderSupplies(mem) {
     benchGrid.innerHTML = fixedSlots(mem.bench_slots, 10, b => {
       const bName = b.name || b.tracked_name || "";
       const bOcc = Boolean(b.occupied || b.visual_occupied || bName);
-      const isPresetHit = Boolean(bName && presetTargetNames.has(bName));
       if (b.occluded) {
         return `<div class="slot-card uncertain"><span class="tnum">#${b.slot}</span><b>${escHtml(bName || "遮挡")}</b><div>${bName ? "上次记忆" : "待复查"}</div></div>`;
       }
@@ -194,7 +184,6 @@ function renderSupplies(mem) {
       let cls = "slot-card";
       if (bName) cls += " occ";
       else if (bOcc) cls += " anon";
-      if (isPresetHit) cls += " is-preset-hit";
       const eqList = Array.isArray(b.equips) ? b.equips.filter(Boolean) : [];
       const title = bName ? `${bName}${b.elite ? "★" : ""}` : (bOcc ? "有人" : "空");
       const tip = eqList.length ? `${title} · 装备: ${eqList.join("、")}` : title;
@@ -206,9 +195,9 @@ function renderSupplies(mem) {
 }
 
 
-// 实机画面只在用户打开详情时加载。关闭预览无需继续传图。
+// 实机画面只在用户切到「实机画面」内嵌页签时加载。
 function screenshotVisible() {
-  return byId("utilityDock").open && activeDockTab === "shot";
+  return activeMainTab === "main" && activeDockTab === "shot";
 }
 
 function openScreenshot() {
@@ -468,11 +457,52 @@ function renderShotOverlay(mem) {
   ov.innerHTML = parts.join("");
 }
 
+function renderCoopTeammates(mem) {
+  const sec = byId("coopTeammatesSection");
+  const grid = byId("coopTeammatesGrid");
+  const noteTag = byId("coopBeaconNoteTag");
+  if (!sec || !grid) return;
+  const pack = mem && mem.coop_teammates;
+  const list = pack && Array.isArray(pack.teammates) ? pack.teammates : [];
+  if (!list.length) {
+    sec.hidden = true;
+    grid.innerHTML = "";
+    return;
+  }
+  sec.hidden = false;
+  if (noteTag) {
+    noteTag.textContent = pack.last_beacon_note || "抓包实时透视队友主盟约";
+  }
+  const leaders = (pack && pack.bond_leaders && typeof pack.bond_leaders === "object") ? pack.bond_leaders : {};
+  grid.innerHTML = list.map(m => {
+    const isTarget = Boolean(m.primary_bond_id && leaders[m.primary_bond_id] && (leaders[m.primary_bond_id].leader_seats || []).includes(m.seat));
+    const mainBadge = m.primary_bond_name
+      ? `<span class="mate-bond-pill is-primary${isTarget ? " is-target" : ""}">${escHtml(m.primary_bond_name)} ${Number(m.primary_bond_count || 0)}人${m.primary_bond_layers > 0 ? ` · ${Number(m.primary_bond_layers)}层` : ""}${isTarget ? " · 信标目标" : ""}</span>`
+      : '<span class="mate-bond-pill">阵营识别中</span>';
+    const subBadges = (Array.isArray(m.core_bonds) ? m.core_bonds : [])
+      .slice(1, 3)
+      .map(c => `<span class="mate-bond-pill">${escHtml(c.name)} ${Number(c.count || 0)}</span>`)
+      .join("");
+    const boardTxt = (Array.isArray(m.board) ? m.board : [])
+      .slice(0, 7)
+      .map(u => `${escHtml(u.name)}${u.elite ? "★" : ""}`)
+      .join("、");
+    return `<div class="coop-mate-item${m.alive ? "" : " is-dead"}">
+      <div class="coop-mate-head">
+        <span class="coop-mate-name">#${Number(m.seat || 0)} ${escHtml(m.nick || "队友")}</span>
+        <span class="coop-mate-stat tnum">${m.alive ? `HP ${Number(m.hp || 0)} · ${Number(m.level || 1)}本` : "已淘汰"}</span>
+      </div>
+      <div class="coop-mate-bonds">${mainBadge}${subBadges}</div>
+      ${boardTxt ? `<div class="coop-mate-board">${boardTxt}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
 function renderAiMemory(mem, fromPoll = false) {
   if (!mem || mem.empty) return;
   latestAiMemory = mem;
   if (!fromPoll) Workbench.updateMemory(mem);
-  if (byId("utilityDock").open && activeDockTab === "shadow") renderMatchDetails(mem);
+  if (activeMainTab === "main" && activeDockTab === "shadow") renderMatchDetails(mem);
   renderShotOverlay(mem);
   syncAdvisorWithMemory(mem);
 
@@ -538,14 +568,13 @@ function renderMatchDetails(mem) {
     ].filter(Boolean).join(" · ");
     pills.push(`<div class="mem-pill tnum">状态 <b>${escHtml(ocrTags || "-")}</b></div>`);
 
-    if (mem.preset && mem.preset.enabled) {
-      pills.push(`<div class="mem-pill hi tnum">预设 <b>${escHtml(mem.preset.name)} ${mem.preset.owned || 0}/${mem.preset.total || 0}</b></div>`);
-    }
     if (match.last_reward && match.last_reward.picked) {
       pills.push(`<div class="mem-pill ok">最近选奖 <b>${escHtml(match.last_reward.picked)}</b></div>`);
     }
     summary.innerHTML = pills.join("");
   }
+
+  renderCoopTeammates(mem);
 
   const roster = byId("currentRoster");
   const units = (Array.isArray(board.cells) ? board.cells : []).filter(c => c.live_occupied || c.live_unit || c.name);
@@ -610,6 +639,8 @@ function clearAiMemoryView(clearEditorAlso) {
   lastMemSig = "";
   const tag = byId("memUpdatedTag"); if (tag) tag.textContent = "等待本局扫描";
   const sum = byId("memSummaryBar");
+  const matesSec = byId("coopTeammatesSection");
+  if (matesSec) matesSec.hidden = true;
   if (sum) sum.innerHTML = '<div class="mem-pill">状态 <b>已清空旧记忆，等待新一局实机识别…</b></div>';
   const shCap = byId("memShadowCap"); if (shCap) shCap.textContent = "人口上限 8";
   const shBox = byId("memShadowBox");

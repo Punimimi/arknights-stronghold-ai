@@ -415,10 +415,10 @@ from agent import model_upload  # noqa: E402
 from agent import weight_bank
 from agent.model_registry import (  # noqa: E402
     ALPHAARK_MODEL_ID, ALPHAARK_STABLE_ID, ALPHAARK_BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID,
-    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, ALPHAARK_V040_ID,
+    ALPHAARK_CARRY_V2_ID, ALPHAARK_CARRY_V23_ID, RAIN_ID, UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID,
     ALPHAARK_COND_V031_ID, SIRACUSA_V23_ID, VICTORIA_V1_ID,
     COMMUNITY_NATIVE_IDS, COMMUNITY_DESCRIPTIONS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
-    ARCHIVED_NATIVE_IDS, DELISTED_040, UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent,
+    ARCHIVED_NATIVE_IDS, DELISTED_040, UNIVERSAL_ALPHAARK_IDS, ROUTE_FALLBACK_IDS, NATIVE_IDS, NATIVE_PROFILES, LAYOUT_PROFILES, BUNDLED_POLICIES, native_intent, normalize_model_id,
     ALPHAARK_CARRY_V4_AMIYA_ID, METAV3_SPLIT_D2_ID, CARRY_V4_PREFERRED, NATIVE_CARRY_IDS,
 )
 from agent.model_router import (  # noqa: E402
@@ -450,8 +450,9 @@ from agent.launch_policy import (  # noqa: E402
     resolve_data_dir,
 )
 from agent.coop_emotes import EVENTS as EMOTE_EVENTS, emote_settings
+from agent.coop_teammates import normalize_beacon_min_tier
 from agent.live_restart import SWITCHES, LiveWatch, enabled as restart_enabled, cooldown
-from agent.manual_control import manual_settings, pause_automation, read_control, unavailable_control
+from agent.manual_control import manual_settings, pause_automation, read_control
 from agent.alphaark_ready import REVIEW_KEYS, apply_ready_review_patch
 from agent.alphaark_sim_rerank import (
     LEVEL_LABELS,
@@ -625,6 +626,422 @@ ALLOWED_THEME_ASSETS: tuple[str, ...] = (
     "exusiai_chibi_full.png",
 )
 
+_UABQ_GF_FALLBACK_BONDS: tuple[dict[str, str], ...] = (
+    {"id": "yanShip", "name": "炎"},
+    {"id": "sargonShip", "name": "萨尔贡"},
+    {"id": "victoriaShip", "name": "维多利亚"},
+    {"id": "kjeragShip", "name": "谢拉格"},
+    {"id": "egirShip", "name": "阿戈尔"},
+    {"id": "siracusaShip", "name": "叙拉古"},
+    {"id": "kazimierzShip", "name": "卡西米尔"},
+    {"id": "ursusShip", "name": "乌萨斯"},
+    {"id": "iberiaShip", "name": "伊比利亚"},
+    {"id": "lethaniaShip", "name": "莱塔尼亚"},
+    {"id": "preciShip", "name": "精准"},
+    {"id": "swiftShip", "name": "迅捷"},
+    {"id": "skillfulShip", "name": "灵巧"},
+    {"id": "steadShip", "name": "坚守"},
+    {"id": "deputShip", "name": "助力"},
+    {"id": "visiShip", "name": "远见"},
+    {"id": "miraShip", "name": "奇迹"},
+    {"id": "investShip", "name": "投资人"},
+    {"id": "raidShip", "name": "突袭"},
+    {"id": "indomShip", "name": "不屈"},
+    {"id": "maniShip", "name": "调和"},
+    {"id": "emptyShip", "name": "协防干员"},
+    {"id": "soloShip", "name": "独行"},
+    {"id": "suntShip", "name": "绝技"},
+    {"id": "docShip", "name": "聚合"},
+    {"id": "arcaneShip", "name": "奥术"},
+)
+_UABQ_GF_VALID_BOND_IDS: frozenset[str] = frozenset(b["id"] for b in _UABQ_GF_FALLBACK_BONDS)
+_UABQ_GF_VALID_SAFETY: tuple[str, ...] = ("safe", "balanced", "greedy")
+_UABQ_GF_VALID_STEERING: tuple[str, ...] = ("auto", "m0", "m1", "m3", "two_stage", "deception_5x")
+_UABQ_GF_VALID_SIM_BACKENDS: tuple[str, ...] = ("rust", "python")
+_UABQ_GF_VALID_REPOSITION_MODES: tuple[str, ...] = ("stable", "high_round_free", "free")
+_UABQ_GF_BOSS_ID_RE = re.compile(r"^boss_[A-Za-z0-9_-]{1,48}$")
+_UABQ_GF_DEFAULT_PREFS: dict[str, Any] = {
+    "pref_bonds": [],
+    "safety_profile": "balanced",
+    "emergency_lp_floor": 8,
+    "place_candidates": 8,
+    "greed_stack_level": 0.0,
+    "econ_option_weight": 1.0,
+    "pref_steering_mode": "auto",
+    "m3_align_tot_p": 3.8,
+    "sim_rerank_backend": "rust",
+    "boss_deep_search": True,
+    "boss_override": "",
+    "hidden_boss_override": "",
+    "place_temperature": 1.0,
+    "layout_reposition_mode": "stable",
+    "enable_strong_diy_bias": True,
+    "econ_submodel": "",
+    "place_submodel": "",
+}
+_UABQ_GF_ALL_PREF_KEYS: frozenset[str] = frozenset(_UABQ_GF_DEFAULT_PREFS.keys())
+
+
+def _uabq_coerce_float(val: Any, default: float, lo: float, hi: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(fv):
+        return default
+    return round(max(lo, min(hi, fv)), 4)
+
+
+def _uabq_coerce_bool(val: Any, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+    return default
+
+
+def _uabq_clean_boss_id(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s or not _UABQ_GF_BOSS_ID_RE.match(s):
+        return ""
+    return s
+
+
+def _uabq_clean_submodel_id(val: Any) -> str:
+    s = str(val or "").strip().replace("\\", "/")
+    if not s or len(s) > 160:
+        return ""
+    if s.startswith("/") or ":" in s or ".." in s.split("/") or "\x00" in s:
+        return ""
+    return s
+
+
+def _uabq_normalize_prefs_fallback(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    raw_bonds = src.get("pref_bonds")
+    clean_bonds: list[str] = []
+    seen: set[str] = set()
+    if isinstance(raw_bonds, (list, tuple)):
+        for item in raw_bonds:
+            bid = str(item or "").strip()
+            if bid in _UABQ_GF_VALID_BOND_IDS and bid not in seen:
+                seen.add(bid)
+                clean_bonds.append(bid)
+    sp = str(src.get("safety_profile") or "balanced").strip().lower()
+    if sp not in _UABQ_GF_VALID_SAFETY:
+        sp = "balanced"
+    try:
+        lp_floor = int(src.get("emergency_lp_floor", 8)) if not isinstance(src.get("emergency_lp_floor"), bool) else 8
+    except (TypeError, ValueError):
+        lp_floor = 8
+    lp_floor = max(1, min(30, lp_floor))
+    try:
+        place_cands = int(src.get("place_candidates", 8)) if not isinstance(src.get("place_candidates"), bool) else 8
+    except (TypeError, ValueError):
+        place_cands = 8
+    place_cands = max(1, min(16, place_cands))
+    steer = str(src.get("pref_steering_mode") or "auto").strip().lower()
+    if steer not in _UABQ_GF_VALID_STEERING:
+        steer = "auto"
+    backend = str(src.get("sim_rerank_backend") or "rust").strip().lower()
+    if backend not in _UABQ_GF_VALID_SIM_BACKENDS:
+        backend = "rust"
+    reposition = str(src.get("layout_reposition_mode") or "stable").strip().lower()
+    if reposition not in _UABQ_GF_VALID_REPOSITION_MODES:
+        reposition = "stable"
+    return {
+        "pref_bonds": clean_bonds,
+        "safety_profile": sp,
+        "emergency_lp_floor": lp_floor,
+        "place_candidates": place_cands,
+        "greed_stack_level": _uabq_coerce_float(src.get("greed_stack_level"), 0.0, 0.0, 1.0),
+        "econ_option_weight": _uabq_coerce_float(src.get("econ_option_weight"), 1.0, 0.0, 2.0),
+        "pref_steering_mode": steer,
+        "m3_align_tot_p": _uabq_coerce_float(src.get("m3_align_tot_p"), 3.8, 1.0, 8.0),
+        "sim_rerank_backend": backend,
+        "boss_deep_search": _uabq_coerce_bool(src.get("boss_deep_search"), True),
+        "boss_override": _uabq_clean_boss_id(src.get("boss_override")),
+        "hidden_boss_override": _uabq_clean_boss_id(src.get("hidden_boss_override")),
+        "place_temperature": _uabq_coerce_float(src.get("place_temperature"), 1.0, 0.5, 1.5),
+        "layout_reposition_mode": reposition,
+        "enable_strong_diy_bias": _uabq_coerce_bool(src.get("enable_strong_diy_bias"), True),
+        "econ_submodel": _uabq_clean_submodel_id(src.get("econ_submodel")),
+        "place_submodel": _uabq_clean_submodel_id(src.get("place_submodel")),
+    }
+
+
+def _uabq_normalize_prefs_safe(raw: Any) -> dict[str, Any]:
+    try:
+        from agent.uabq_gf_runtime import normalize_uabq_gf_prefs
+
+        res = normalize_uabq_gf_prefs(raw)
+        if isinstance(res, dict) and _UABQ_GF_ALL_PREF_KEYS.issubset(res.keys()):
+            return dict(res)
+        fb = _uabq_normalize_prefs_fallback(raw)
+        if isinstance(res, dict):
+            fb.update(res)
+        return fb
+    except Exception:
+        return _uabq_normalize_prefs_fallback(raw)
+
+
+def _uabq_load_prefs_safe(prefs_path: Path) -> dict[str, Any]:
+    try:
+        from agent.uabq_gf_runtime import load_uabq_gf_prefs
+
+        res = load_uabq_gf_prefs(prefs_path)
+        if isinstance(res, dict) and _UABQ_GF_ALL_PREF_KEYS.issubset(res.keys()):
+            return dict(res)
+    except Exception:
+        pass
+    if not prefs_path.is_file():
+        return dict(_UABQ_GF_DEFAULT_PREFS)
+    try:
+        raw = json.loads(prefs_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return dict(_UABQ_GF_DEFAULT_PREFS)
+    return _uabq_normalize_prefs_safe(raw)
+
+
+def _uabq_save_prefs_safe(prefs_path: Path, patch: dict[str, Any]) -> dict[str, Any]:
+    existing = _uabq_load_prefs_safe(prefs_path)
+    merged = {**existing, **(patch if isinstance(patch, dict) else {})}
+    try:
+        from agent.uabq_gf_runtime import save_uabq_gf_prefs
+
+        saved = save_uabq_gf_prefs(prefs_path, merged)
+        if isinstance(saved, dict) and _UABQ_GF_ALL_PREF_KEYS.issubset(saved.keys()):
+            return dict(saved)
+    except Exception:
+        pass
+    norm = _uabq_normalize_prefs_safe(merged)
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = prefs_path.with_name(prefs_path.name + ".tmp")
+    tmp.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(prefs_path)
+    return norm
+
+
+def _uabq_load_boss_catalog_safe(root_dir: Path, model_dir: Path | None = None) -> list[dict[str, Any]]:
+    try:
+        from agent.uabq_gf_runtime import load_boss_catalog
+
+        try:
+            raw_list = load_boss_catalog(model_dir=model_dir)
+        except TypeError:
+            raw_list = load_boss_catalog()
+        if isinstance(raw_list, list) and raw_list:
+            cleaned: list[dict[str, Any]] = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                bid = str(item.get("id") or item.get("bossId") or "").strip()
+                if not bid:
+                    continue
+                cleaned.append({
+                    "id": bid,
+                    "name": str(item.get("name") or bid).strip(),
+                    "is_hidden": bool(item.get("is_hidden", item.get("hidden", False))),
+                })
+            if cleaned:
+                return cleaned
+    except Exception:
+        pass
+    candidates: list[Path] = []
+    if model_dir is not None:
+        candidates.append(model_dir / "data" / "bosses.json")
+    candidates.append(root_dir / "models" / "uabq_gf_split" / "data" / "bosses.json")
+    candidates.append(_ROOT / "models" / "uabq_gf_split" / "data" / "bosses.json")
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        rows: list[tuple[int, str, dict[str, Any]]] = []
+        for k, v in raw.items():
+            if not isinstance(v, dict):
+                continue
+            bid = str(v.get("bossId") or k or "").strip()
+            if not bid:
+                continue
+            name = str(v.get("name") or bid).strip()
+            is_hidden = bool(v.get("hidden", v.get("is_hidden", False)))
+            try:
+                sort_id = int(v.get("sortId", 999))
+            except (TypeError, ValueError):
+                sort_id = 999
+            rows.append((sort_id, bid, {"id": bid, "name": name, "is_hidden": is_hidden}))
+        rows.sort(key=lambda t: (t[0], t[1]))
+        return [t[2] for t in rows]
+    return []
+
+
+def _uabq_list_submodels_safe(root_dir: Path, model_dir: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    base_dir = model_dir if model_dir is not None else (root_dir / "models" / "uabq_gf_split")
+    try:
+        from agent.uabq_gf_runtime import list_uabq_gf_submodels
+
+        try:
+            res = list_uabq_gf_submodels(model_dir=base_dir)
+        except TypeError:
+            res = list_uabq_gf_submodels()
+        if isinstance(res, dict) and isinstance(res.get("econ"), list) and isinstance(res.get("place"), list):
+            return {"econ": list(res["econ"]), "place": list(res["place"])}
+    except Exception:
+        pass
+    econ_items: list[dict[str, Any]] = [{"id": "", "label": "默认出厂权重"}]
+    place_items: list[dict[str, Any]] = [{"id": "", "label": "默认出厂权重"}]
+    if not base_dir.is_dir():
+        return {"econ": econ_items, "place": place_items}
+    try:
+        base_res = base_dir.resolve()
+    except OSError:
+        return {"econ": econ_items, "place": place_items}
+    seen_e: set[str] = {""}
+    seen_p: set[str] = {""}
+    scan_dirs: list[tuple[Path, str]] = [(base_dir / "alt", "alt/"), (base_dir, "")]
+    for folder, prefix in scan_dirs:
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        try:
+            entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for fp in entries:
+            if fp.suffix.lower() != ".npz" or fp.is_symlink() or not fp.is_file():
+                continue
+            if not prefix and fp.name in ("uabq_gf_econ.npz", "uabq_gf_place.npz"):
+                continue
+            try:
+                if not fp.resolve().is_relative_to(base_res):
+                    continue
+            except OSError:
+                continue
+            rel_id = f"{prefix}{fp.name}"
+            stem_low = fp.stem.lower()
+            meta_json = fp.with_suffix(".json")
+            arch_hint = ""
+            label = fp.stem
+            if meta_json.is_file() and not meta_json.is_symlink():
+                try:
+                    mj = json.loads(meta_json.read_text(encoding="utf-8-sig"))
+                    if isinstance(mj, dict):
+                        cfg = mj.get("cfg") if isinstance(mj.get("cfg"), dict) else {}
+                        meta = mj.get("meta") if isinstance(mj.get("meta"), dict) else {}
+                        arch_hint = str(cfg.get("arch") or meta.get("arch") or "").lower()
+                        disp_name = str(meta.get("display_name") or "").strip()
+                        tag = str(meta.get("tag") or meta.get("variant_tag") or meta.get("model_id") or "").strip()
+                        it = meta.get("iter") if meta.get("iter") is not None else meta.get("grpo_best_iter")
+                        if disp_name:
+                            label = disp_name
+                        elif tag:
+                            label = f"{tag} (iter {it})" if it is not None else tag
+                        elif it is not None:
+                            label = f"{fp.stem} (iter {it})"
+                except (OSError, ValueError, TypeError):
+                    pass
+            is_place = ("place" in stem_low) or ("autoregressive" in arch_hint) or ("place" in arch_hint)
+            is_econ = ("econ" in stem_low) or ("econ" in arch_hint) or (not is_place)
+            if is_econ and rel_id not in seen_e:
+                seen_e.add(rel_id)
+                econ_items.append({"id": rel_id, "label": label})
+            if is_place and rel_id not in seen_p:
+                seen_p.add(rel_id)
+                place_items.append({"id": rel_id, "label": label})
+    return {"econ": econ_items, "place": place_items}
+
+
+def _uabq_format_sidecar_meta(json_path: Path, role: str) -> dict[str, Any]:
+    info: dict[str, Any] = {"arch": "", "iter": None, "tag": "", "label": ""}
+    if not json_path.is_file() or json_path.is_symlink():
+        return info
+    try:
+        raw = json.loads(json_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return info
+    if not isinstance(raw, dict):
+        return info
+    cfg = raw.get("cfg") if isinstance(raw.get("cfg"), dict) else {}
+    meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+    arch = str(cfg.get("arch") or meta.get("arch") or "").strip()
+    if not arch and role == "econ":
+        arch = "v6_7h_deid" if cfg.get("deid_bond_backbone") else "uabq_gf_econ"
+    if not arch and role == "place":
+        arch = "place_v8_deid" if cfg.get("deid_mode") else "uabq_gf_place"
+    tag = str(meta.get("tag") or meta.get("variant_tag") or meta.get("version") or meta.get("model_id") or "").strip()
+    it = meta.get("iter") if meta.get("iter") is not None else meta.get("grpo_best_iter")
+    label = ""
+    try:
+        from agent._bundled_policy import _sidecar_version_label
+
+        std_lbl = _sidecar_version_label(json_path, role)
+        if std_lbl and std_lbl != "未知":
+            label = std_lbl
+    except Exception:
+        label = ""
+    if not label:
+        parts: list[str] = []
+        if tag:
+            parts.append(tag)
+        elif arch:
+            parts.append(arch)
+        if it is not None:
+            parts.append(f"it{it}")
+        label = " · ".join(parts) if parts else json_path.stem
+    info.update({"arch": arch, "iter": it, "tag": tag, "display_name": str(meta.get("display_name") or "").strip(), "label": label})
+    return info
+
+
+def _uabq_read_model_meta_safe(
+    root_dir: Path,
+    model_dir: Path | None = None,
+    prefs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    base_dir = model_dir if model_dir is not None else (root_dir / "models" / "uabq_gf_split")
+    try:
+        from agent.uabq_gf_runtime import read_uabq_gf_model_meta
+
+        try:
+            res = read_uabq_gf_model_meta(model_dir=base_dir, prefs=prefs)
+        except TypeError:
+            res = read_uabq_gf_model_meta(model_dir=base_dir)
+        if isinstance(res, dict) and res.get("summary"):
+            return dict(res)
+    except Exception:
+        pass
+    p = prefs if isinstance(prefs, dict) else {}
+    econ_sub = _uabq_clean_submodel_id(p.get("econ_submodel"))
+    place_sub = _uabq_clean_submodel_id(p.get("place_submodel"))
+    econ_json = (base_dir / Path(econ_sub).with_suffix(".json")) if econ_sub else (base_dir / "uabq_gf_econ.json")
+    if not econ_json.is_file():
+        econ_json = base_dir / "uabq_gf_econ.json"
+    place_json = (base_dir / Path(place_sub).with_suffix(".json")) if place_sub else (base_dir / "uabq_gf_place.json")
+    if not place_json.is_file():
+        place_json = base_dir / "uabq_gf_place.json"
+    if not place_json.is_file():
+        place_json = root_dir / "models" / "uabq_gf_split" / "uabq_gf_place.json"
+    econ_info = _uabq_format_sidecar_meta(econ_json, "econ")
+    place_info = _uabq_format_sidecar_meta(place_json, "place")
+    econ_lbl = econ_info.get("label") or "经济网"
+    place_lbl = place_info.get("label") or "摆位网"
+    return {
+        "econ": econ_info,
+        "place": place_info,
+        "summary": f"经济 {econ_lbl} / 摆位 {place_lbl}",
+    }
+
 
 def _missing_capture_channel(source: str, probe: dict[str, Any]) -> str:
     """Only a successful native probe can rule out an explicitly selected driver."""
@@ -723,6 +1140,7 @@ class StrongholdWebController:
 
         self._lock = threading.RLock()
         self._tap_lock = threading.Lock()
+        self._counterfactual_lock = threading.Lock()
         self._tap_controller: Any = None
         self._tap_controller_sig: tuple[DeviceTarget, float | None] | None = None
         self._catalog = GameCatalog.load(self.data_dir)
@@ -779,7 +1197,7 @@ class StrongholdWebController:
         self.external = external_llm.ExternalSession(self.root_dir)
         self._vision_ai_job_lock = threading.Lock()
         self._vision_ai_job: dict[str, Any] = {"running": False, "pack": "", "message": "", "error": ""}
-        self._control_initialized = self._ensure_manual_control_file()
+        self._ensure_manual_control_file()
         init_clean = cleanup_debug_cache(self.debug_dir)
         if init_clean["freed_mb"] >= 0.5:
             self.append_log(
@@ -927,23 +1345,12 @@ class StrongholdWebController:
     def _default_manual_control(self) -> dict[str, Any]:
         return manual_settings({}, board_default=WORKBENCH_BOARD_DEFAULT)
 
-    def _ensure_manual_control_file(self) -> bool:
-        try:
-            with control_lock(self.control_file):
-                # is_file() can return False on access denied. Never assume
-                # that an unreadable file is missing and replace it with defaults.
-                try:
-                    self.control_file.lstat()
-                except FileNotFoundError:
-                    self._write_manual_control(self._default_manual_control())
-            return True
-        except PermissionError:
-            return False
+    def _ensure_manual_control_file(self) -> None:
+        with control_lock(self.control_file):
+            if not self.control_file.is_file():
+                self._write_manual_control(self._default_manual_control())
 
     def get_manual_control(self) -> dict[str, Any]:
-        if not self._control_initialized:
-            return unavailable_control(PermissionError(), self._last_control_preferences,
-                                       board_default=WORKBENCH_BOARD_DEFAULT)
         state = read_control(self.control_file, self._last_control_preferences, board_default=WORKBENCH_BOARD_DEFAULT)
         if not state.get("control_unavailable"):
             self._last_control_preferences = control_preferences(state)
@@ -1019,7 +1426,7 @@ class StrongholdWebController:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             if st.get("control_unavailable"):
-                return False, st.get("control_error") or "暂时无法读取操作偏好，未写入。请重试或直接停止任务。", st
+                return False, "暂时无法读取操作偏好，未写入。请重试或直接停止任务。", st
             for key in (
                 "paused",
                 "pause_before_ready",
@@ -1043,12 +1450,19 @@ class StrongholdWebController:
                 if type(patch["block_risky_fallbacks"]) is not bool:
                     return False, "高危动作额外屏蔽开关需要布尔值", self.get_manual_control()
                 st["block_risky_fallbacks"] = patch["block_risky_fallbacks"]
-            switches = {**SWITCHES, "vision_ai_enabled": "AI 辅助识图"}
+            switches = {
+                **SWITCHES,
+                "vision_ai_enabled": "AI 辅助识图",
+                "auto_hand_advice_enabled": "全自动时计算手操建议",
+                "auto_coop_beacon_gift": "联机自动买信标送队友高本卡",
+            }
             for key, label in switches.items():
                 if key in patch:
                     if type(patch[key]) is not bool:
                         return False, f"{label}开关需要布尔值", self.get_manual_control()
                     st[key] = patch[key]
+            if "coop_beacon_min_tier" in patch:
+                st["coop_beacon_min_tier"] = normalize_beacon_min_tier(patch["coop_beacon_min_tier"])
             if "auto_sell_muelsyse" in patch:
                 if type(patch["auto_sell_muelsyse"]) is not bool:
                     return False, "缪尔赛思买后即卖开关需要布尔值", self.get_manual_control()
@@ -1090,6 +1504,8 @@ class StrongholdWebController:
         for key, label in switches.items():
             if key in patch:
                 self.append_log("info", label + ("已开启" if st[key] else "已关闭"))
+        if "coop_beacon_min_tier" in patch:
+            self.append_log("info", f"联机信标送卡最低等阶已调整为 {st['coop_beacon_min_tier']} 阶及以上")
         if "paused" in patch:
             self.append_log("warn" if st["paused"] else "ok", "⏸️ 已请求暂停，等待执行器确认" if st["paused"] else "▶️ 已交还 AI 自动托管！")
         elif "pause_before_ready" in patch:
@@ -1109,7 +1525,7 @@ class StrongholdWebController:
         elif "auto_equip" in patch:
             self.append_log("info", f"🎒 自动穿戴第 4 行装备：{'已开启' if st['auto_equip'] else '已关闭（改为手穿）'}")
         elif "auto_commander_skill" in patch:
-            self.append_log("info", f"⚡ 自动施放策略技能（点击和滑动） {'已开启' if st['auto_commander_skill'] else '已关闭'}")
+            self.append_log("info", f"⚡ 纯规则兜底施放策略技能 {'已开启' if st['auto_commander_skill'] else '已关闭（模型原生技能照常执行）'}")
         elif "auto_pick_reward" in patch:
             self.append_log("info", f"🎁 自动选择奖励道具与悬赏：{'已开启' if st['auto_pick_reward'] else '已关闭（改为手选）'}")
         elif "auto_pick_strategy" in patch:
@@ -1180,7 +1596,7 @@ class StrongholdWebController:
         with self._lock, control_lock(self.control_file):
             st = self.get_manual_control()
             if st.get("control_unavailable"):
-                return False, st.get("control_error") or "暂时无法读取操作偏好，未下发指令。请稍后重试。", st
+                return False, "暂时无法读取操作偏好，未下发指令。请稍后重试。", st
             cmds = list(st.get("pending_commands") or [])
             if cmd_name == "force_continue_now":
                 st.update(paused=False, pause_confirmed=False)
@@ -1352,11 +1768,11 @@ class StrongholdWebController:
                         "error": conn_err or "设备未连接，无法执行坐标点击",
                     }
                 if _kind == "win32":
-                    from agent.device_discovery import pc_window_denies_input
+                    from run_live import _pc_window_denies_input
 
                     info = getattr(maa_ctrl, "info", None)
                     hwnd_val = int(info.get("hwnd") or 0) if isinstance(info, dict) else 0
-                    if hwnd_val and pc_window_denies_input(hwnd_val):
+                    if hwnd_val and _pc_window_denies_input(hwnd_val):
                         return False, int(HTTPStatus.SERVICE_UNAVAILABLE), {
                             "ok": False,
                             "error": "Windows 拒绝访问游戏窗口（错误 5），请使用管理员入口启动卫戍助手与游戏权限保持一致。",
@@ -1784,6 +2200,7 @@ class StrongholdWebController:
     _is_alphaark_model_intent = staticmethod(native_intent)
 
     def _native_status(self, key: str) -> dict[str, Any]:
+        key = normalize_model_id(key)
         if key in BUNDLED_POLICIES:
             try:
                 return BUNDLED_POLICIES[key].status(self.root_dir)
@@ -1795,6 +2212,9 @@ class StrongholdWebController:
                 return {"available": False, "error": "未安装 AlphaArk 0.4.0"}
             from agent.alphaark_v040 import status
             return status(folder)
+        if key == ALPHAARK_R4GAIN_ID:
+            from agent.alphaark_r4gain import status
+            return status(self.root_dir)
         if key in COMMUNITY_NATIVE_IDS:
             return self._community_native_status(key)
         if key in CARRY_V4_PREFERRED:
@@ -1811,13 +2231,111 @@ class StrongholdWebController:
             RAIN_ID: self._rain_status,
         }[key]()
 
+    def _get_boss_catalog(self) -> list[dict[str, Any]]:
+        cached = getattr(self, "_boss_catalog_cache", None)
+        if isinstance(cached, list) and cached:
+            return list(cached)
+        bosses = _uabq_load_boss_catalog_safe(self.root_dir, self.root_dir / "models" / "uabq_gf_split")
+        if bosses:
+            self._boss_catalog_cache = list(bosses)
+        return bosses
+
+    def _uabq_gf_bonds_and_profiles(self) -> tuple[list[dict[str, str]], list[str]]:
+        try:
+            from agent.uabq_gf_runtime import BOND_CATALOG_UI, VALID_SAFETY_PROFILES
+
+            return list(BOND_CATALOG_UI), list(VALID_SAFETY_PROFILES)
+        except Exception:
+            return list(_UABQ_GF_FALLBACK_BONDS), list(_UABQ_GF_VALID_SAFETY)
+
+    def uabq_gf_preferences_payload(
+        self,
+        model_key: str = "uabq_gf_split",
+        patch: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        key = normalize_model_id(model_key) or "uabq_gf_split"
+        policy = BUNDLED_POLICIES.get(key)
+        if policy is None:
+            raise KeyError(f"没有对应的本机策略：{key}")
+        prefs_path = self.root_dir / "config" / policy.prefs_file
+        model_dir = self.root_dir / "models" / key
+        res: dict[str, Any] = {}
+        try:
+            raw_res = policy.preferences(self.root_dir, patch if isinstance(patch, dict) else None)
+            if isinstance(raw_res, dict):
+                res = dict(raw_res)
+        except Exception:
+            res = {}
+        cur_prefs = res.get("prefs") if isinstance(res.get("prefs"), dict) else {}
+        if isinstance(patch, dict):
+            if not _UABQ_GF_ALL_PREF_KEYS.issubset(cur_prefs.keys()):
+                prefs = _uabq_save_prefs_safe(prefs_path, patch)
+            else:
+                prefs = dict(cur_prefs)
+            self.append_log(
+                "INFO",
+                (
+                    f"[{key} 偏好热更新] 盟约={prefs['pref_bonds'] or '无'} | 安全={prefs['safety_profile']} "
+                    f"| 熔断={prefs['emergency_lp_floor']} | 贪欲={prefs['greed_stack_level']:.2f} "
+                    f"| 引导={prefs['pref_steering_mode']} | 推演={prefs['sim_rerank_backend']}"
+                    f"{' | Boss=' + prefs['boss_override'] if prefs.get('boss_override') else ''}"
+                    f"{' | 隐藏Boss=' + prefs['hidden_boss_override'] if prefs.get('hidden_boss_override') else ''}"
+                ),
+            )
+        else:
+            prefs = dict(cur_prefs) if _UABQ_GF_ALL_PREF_KEYS.issubset(cur_prefs.keys()) else _uabq_load_prefs_safe(prefs_path)
+        bonds_def, profiles_def = self._uabq_gf_bonds_and_profiles()
+        bonds = list(res["bonds"]) if isinstance(res.get("bonds"), list) and res["bonds"] else bonds_def
+        safety_profiles = (
+            list(res["safety_profiles"])
+            if isinstance(res.get("safety_profiles"), list) and res["safety_profiles"]
+            else profiles_def
+        )
+        bosses = (
+            list(res["bosses"])
+            if isinstance(res.get("bosses"), list) and res["bosses"]
+            else self._get_boss_catalog()
+        )
+        submodels = (
+            res["submodels"]
+            if isinstance(res.get("submodels"), dict)
+            and isinstance(res["submodels"].get("econ"), list)
+            and isinstance(res["submodels"].get("place"), list)
+            else _uabq_list_submodels_safe(self.root_dir, model_dir=model_dir)
+        )
+        model_meta = (
+            res["model_meta"]
+            if isinstance(res.get("model_meta"), dict) and res["model_meta"].get("summary")
+            else _uabq_read_model_meta_safe(self.root_dir, model_dir=model_dir, prefs=prefs)
+        )
+        return {
+            "ok": True,
+            "model": key,
+            "prefs": prefs,
+            "bonds": bonds,
+            "safety_profiles": safety_profiles,
+            "bosses": bosses,
+            "submodels": submodels,
+            "model_meta": model_meta,
+        }
+
     def _native_entry(self, key: str, status: dict[str, Any]) -> dict[str, Any]:
         if key in BUNDLED_POLICIES:
             entry = self._build_alphaark_model_entry(status)
             entry.update(BUNDLED_POLICIES[key].metadata, id=key, name=key, bundled=True,
                          display_name=BUNDLED_POLICIES[key].label, supports_coop=True, supports_solo=True)
-            entry["alphaark"].update(variant=key, economy_version=status.get("econ"),
-                                     placement_version=status.get("placement"), portable_default=False)
+            model_dir = self.root_dir / "models" / key
+            prefs = _uabq_load_prefs_safe(self.root_dir / "config" / BUNDLED_POLICIES[key].prefs_file)
+            model_meta = _uabq_read_model_meta_safe(self.root_dir, model_dir=model_dir, prefs=prefs)
+            econ_ver = (model_meta.get("econ") or {}).get("label") or status.get("econ")
+            place_ver = (model_meta.get("place") or {}).get("label") or status.get("placement")
+            entry["alphaark"].update(
+                variant=key,
+                economy_version=econ_ver,
+                placement_version=place_ver,
+                model_meta=model_meta,
+                portable_default=False,
+            )
             return entry
         if key == ALPHAARK_V040_ID:
             entry = self._build_alphaark_model_entry(status)
@@ -1840,6 +2358,7 @@ class StrongholdWebController:
             UNIFIED_METAV3_ID: self._build_unified_metav3_model_entry,
             UNIFIED_CARRY_ID: lambda: self._build_unified_metav3_model_entry(carry=True),
             RAIN_ID: lambda: self._build_rain_entry(status),
+            ALPHAARK_R4GAIN_ID: lambda: self._build_r4gain_entry(status),
         }[key]()
 
     def _is_alphaark_portable_default(self) -> bool:
@@ -2073,6 +2592,21 @@ class StrongholdWebController:
             size_mb=4.15,
         )
         entry["alphaark"].update(variant=RAIN_ID, economy_version="hs-iter5 · 999 层", portable_default=False)
+        return entry
+
+    def _build_r4gain_entry(self, status):
+        from agent.alphaark_r4gain import TITLE
+        entry = self._build_alphaark_model_entry(status)
+        entry.update(
+            id=ALPHAARK_R4GAIN_ID, name=ALPHAARK_R4GAIN_ID, display_name=TITLE, native_prepfin=True,
+            arch_label="AlphaArk · 0.4.0 R4gain · 6 层经济网络 · GenRS5",
+            desc="幻雨之秋 R4gain 独立经济权重（铃兰增益臂），复用官方 0.4.0 摆位、叠层表和引擎，支持单人和联机。",
+            supports_coop=True, supports_solo=True, size_mb=6.79,
+        )
+        entry["alphaark"].update(
+            variant=ALPHAARK_R4GAIN_ID, economy_version="0.4.0 R4gain · 0.4.0",
+            placement_version=status.get("placement", "0.3.0"), portable_default=False,
+        )
         return entry
 
     def get_unified_metav3_status(self, *, carry: bool = False) -> dict[str, Any]:
@@ -2335,6 +2869,7 @@ class StrongholdWebController:
         play_mode: str = "",
     ) -> str | None:
         """严格校验 AlphaArk 路由与冲突约束（支持原版与血狼多策略的单人/联机通用路由，绝不静默回退）。"""
+        raw_model = normalize_model_id(raw_model)
         if raw_brain.lower() == ALPHAARK_MODEL_ID:
             return "AlphaArk 须复用 onnx 路由（--brain onnx --model alphaark），不支持独立 brain 路由。"
         if raw_brain and raw_brain.lower() != "onnx":
@@ -2423,14 +2958,14 @@ class StrongholdWebController:
     def _model_display_label(self, model_rel: str) -> str:
         if model_rel == "auto":
             return "自动按Ban选绝活"
-        key = str(model_rel or "").strip()
+        key = normalize_model_id(model_rel)
         if key == RAIN_ID and self._rain_status().get("rain040"):
             from agent.rain040 import TITLE
             return TITLE
         profile = NATIVE_PROFILES.get(key)
         if profile is not None:
             return profile.display_name
-        low_key = str(model_rel or "").strip().lower()
+        low_key = key.lower()
         policy = BUNDLED_POLICIES.get(low_key)
         if policy is not None:
             return policy.label
@@ -2632,7 +3167,7 @@ class StrongholdWebController:
 
     def discover_devices(self, *, generic: bool = False, ldplayer9: bool = False) -> dict[str, Any]:
         try:
-            from agent.device_discovery import discover_targets, pc_window_denies_input, pc_window_minimized
+            from agent.device_discovery import discover_targets
 
             # 控制台仅扫描设备，绝不调用 Toolkit.init_option 避免在桌面端进程内长期占用 debug/maafw.log 句柄
             wins, adbs = discover_targets(init_toolkit=False)
@@ -2640,15 +3175,17 @@ class StrongholdWebController:
             if ldplayer9 or generic:
                 adbs, message = ld.scan(adbs) if ldplayer9 else generic_adb.scan(adbs)
                 wins = []
+            from run_live import _pc_window_denies_input, _pc_window_minimized
+
             win_list = []
             for w in wins:
                 raw_hwnd = getattr(w, "hwnd", 0)
                 hwnd_val = int(getattr(raw_hwnd, "value", raw_hwnd) or 0)
                 detail = getattr(w, "class_name", "") or "Win32"
                 notes: list[str] = []
-                if hwnd_val and pc_window_minimized(hwnd_val):
+                if hwnd_val and _pc_window_minimized(hwnd_val):
                     notes.append("窗口已最小化")
-                if hwnd_val and pc_window_denies_input(hwnd_val):
+                if hwnd_val and _pc_window_denies_input(hwnd_val):
                     notes.append("需管理员权限")
                 if notes:
                     detail = f"{detail} · {' / '.join(notes)}"
@@ -2754,7 +3291,7 @@ class StrongholdWebController:
         carry_v2_st = status_for(ALPHAARK_CARRY_V2_ID)
         carry_v23_st = status_for(ALPHAARK_CARRY_V23_ID)
         carry_v4 = {key: status_for(key) for key in CARRY_V4_PREFERRED}
-        community_st = {key: status_for(key) for key in (*COMMUNITY_NATIVE_IDS, ALPHAARK_V040_ID)}
+        community_st = {key: status_for(key) for key in (*COMMUNITY_NATIVE_IDS, ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID)}
         portable_default = bool((self.root_dir / "alphaark.only").is_file() and aa_st.get("available") and self._is_alphaark_portable_default())
         models = self.list_available_models(status_for=status_for)
         coop_models = models  # Compatibility for older clients.
@@ -2763,6 +3300,7 @@ class StrongholdWebController:
         return {
             **self._meta_cache,
             "launch_preferences": load_launch_choices(self.launch_file),
+            "bosses": self._get_boss_catalog(),
             "core_bonds": [{"id": bid, "name": bname} for bid, bname in CORE_BONDS],
             "fixed_openings": {key: {"bond_id": pair.bond_id, "strategy_id": pair.strategy_id}
                                for key, pair in FIXED_OPENINGS.items()},
@@ -3090,9 +3628,6 @@ class StrongholdWebController:
             return 0
 
     def get_status(self, since_seq: int = 0) -> dict[str, Any]:
-        # Retry a previously inaccessible lock outside any control_lock.
-        if not self._control_initialized:
-            self._control_initialized = self._ensure_manual_control_file()
         snap = self.get_ai_memory_state()
         with self._lock:
             alive = self._proc is not None and self._proc.poll() is None
@@ -3129,6 +3664,7 @@ class StrongholdWebController:
             "preset_summary": build_preset_summary(preset_state),
             "active_preset": extract_active_preset(preset_state),
             "ai_memory": snap,
+            "bosses": self._get_boss_catalog(),
             "live_packet_status": live_packet_status,
             "cache_mb": self._get_debug_cache_mb(),
             "screenshot_ts": shot_ts,
@@ -3348,7 +3884,7 @@ class StrongholdWebController:
             raw_focus = str(payload.get("focus_faction") or "").strip()
             valid_cores = set(self._meta_cache.get("core_covenants") or ())
             focus_faction = raw_focus if raw_focus in valid_cores else ""
-            model_sel = str(payload.get("model_path") or "").strip()
+            model_sel = normalize_model_id(payload.get("model_path"))
             if (self.root_dir / "alphaark.only").is_file() and model_sel != ALPHAARK_MODEL_ID:
                 return False, "此版本仅运行 AlphaArk，请检查是否完整解压并重新扫描模型"
             play_mode = normalize_play_mode(
@@ -3525,9 +4061,8 @@ class StrongholdWebController:
             if packet_engine == "node":
                 cmd.extend(["--packet-engine", "node"])
 
-            manual = self.get_manual_control()
-            if manual.get("control_unavailable"):
-                return False, manual.get("control_error") or "暂时无法读取操作偏好，未启动任务。请稍后重试。"
+            if self.get_manual_control().get("control_unavailable"):
+                return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
             if reset_memory:
                 self.reset_session_memory(reason="启动任务自动重置", log_if_empty=False)
             cleanup_debug_cache(self.debug_dir)
@@ -3553,6 +4088,7 @@ class StrongholdWebController:
             replay = (perception_mode == "packet_fast" and packet_engine == "native"
                       and not packet_source.lower().startswith("live://"))
             loop_id = str(time.time_ns()) if mode == "auto" and not replay else ""
+            env["STRONGHOLD_TASK_MODE"] = mode
             if loop_id:
                 env["STRONGHOLD_MATCH_LOOP"] = loop_id
             else:
@@ -3563,7 +4099,7 @@ class StrongholdWebController:
                 with control_lock(self.control_file):
                     mc_reset = self.get_manual_control()
                     if mc_reset.get("control_unavailable"):
-                        return False, mc_reset.get("control_error") or "暂时无法读取操作偏好，未启动任务。请稍后重试。"
+                        return False, "暂时无法读取操作偏好，未启动任务。请稍后重试。"
                     if _restart and not restart_enabled(mc_reset):
                         return False, "已暂停或取消自动重启"
                     mc_reset.update(paused=False, pause_confirmed=False, pending_commands=[])
@@ -3815,177 +4351,8 @@ class StrongholdWebController:
                 self._log_reader = None
         return True, "实机任务已停止"
 
-    def sync_model_from_5090(self) -> tuple[bool, str]:
-        source = os.environ.get("STRONGHOLD_MODEL_SOURCE", "").strip()
-        if not source:
-            try:
-                source = (self.root_dir / "config" / "model_source.local.txt").read_text(encoding="utf-8-sig").strip()
-            except FileNotFoundError:
-                return False, "同步前请设置 STRONGHOLD_MODEL_SOURCE 或填写 config/model_source.local.txt。"
-            except (OSError, UnicodeError):
-                return False, "无法读取本机模型同步配置，请检查文件权限和编码。"
-        source = source.rstrip("/")
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*:(?:[A-Za-z]:)?/[^\\\r\n]+", source):
-            return False, "模型同步地址格式错误，请使用 SSH 别名和远端 runs 绝对路径。"
-
-        with self._lock:
-            if self._attached_controller is not None or (self._proc is not None and self._proc.poll() is None):
-                return False, "请先停止游戏任务再同步模型"
-            if self._syncing or (self._sync_proc is not None and self._sync_proc.poll() is None):
-                return False, "正在同步模型，请稍候..."
-            self._syncing = True
-
-        def _worker() -> None:
-            models_dir = self.model_path.parent
-            tmp_dst = models_dir / f".sync_{os.getpid()}.tmp"
-            try:
-                models_dir.mkdir(parents=True, exist_ok=True)
-                # Wave 17 全能自主择阵 + Wave 16 (2.8.01 精修) 优先，回退 Wave 14/15 V7 与 V6 通用兜底
-                sync_plan: list[tuple[str, str, tuple[str, ...]]] = [
-                    (
-                        "全阵营自主择阵(2.8.01)",
-                        "generalist_v7_2801.onnx",
-                        (
-                            "v8_v311_solo20_free_gen_u1000/checkpoints/upd_0800.onnx",
-                            "v8_v311_pivot_generalist_w22/ppo_stage2/checkpoints/best.onnx",
-                            "v7_2801_generalist/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "全阵营通用兜底",
-                        "best.onnx",
-                        (
-                            "v6_4_stable_ppo/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "卡西米尔(2.8.01)",
-                        "kazimierz_v7_grid.onnx",
-                        (
-                            "v7_2801_kazimierz/checkpoints/best.onnx",
-                            "v7_big_kazimierz_nowaste/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "谢拉格(2.8.01)",
-                        "kjerag_v7_grid.onnx",
-                        (
-                            "v7_2801_kjerag/checkpoints/best.onnx",
-                            "v7_big_kjerag_nowaste/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "炎(2.8.01)",
-                        "yan_v7_grid.onnx",
-                        (
-                            "v7_2801_yan/checkpoints/best.onnx",
-                            "v7_big_yan_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "伊比利亚(2.8.01)",
-                        "iberia_v7_grid.onnx",
-                        (
-                            "v7_2801_iberia/checkpoints/best.onnx",
-                            "v7_big_iberia_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "阿戈尔(2.8.01)",
-                        "aegir_v7_grid.onnx",
-                        (
-                            "v7_2801_aegir/checkpoints/best.onnx",
-                            "v7_big_aegir_grid/checkpoints/best.onnx",
-                        ),
-                    ),
-                    (
-                        "乌萨斯(V7无废金)",
-                        "ursus_v7_grid.onnx",
-                        ("v7_big_ursus_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "萨尔贡(V7无废金)",
-                        "sargon_v7_grid.onnx",
-                        ("v7_big_sargon_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "莱塔尼亚(V7无废金)",
-                        "leithanien_v7_grid.onnx",
-                        ("v7_big_leithanien_nowaste/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "维多利亚(V7)",
-                        "victoria_v7_grid.onnx",
-                        ("v7_big_victoria_grid/checkpoints/best.onnx",),
-                    ),
-                    (
-                        "叙拉古(V7)",
-                        "siracusa_v7_grid.onnx",
-                        ("v7_big_siracusa_grid/checkpoints/best.onnx",),
-                    ),
-                ]
-                synced_count = 0
-                for label, local_name, remotes in sync_plan:
-                    dst_file = self.model_path if local_name == "best.onnx" else (models_dir / local_name)
-                    for relative in remotes:
-                        self.append_log("info", f"📡 正在同步 [{label}] ...")
-                        # scp 的输出可能包含远端地址、本地用户目录和密钥文件名。
-                        p = subprocess.Popen(
-                            ["scp", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "--", f"{source}/{relative}", str(tmp_dst)],
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                        )
-                        self._job_guard.bind(p)
-                        with self._lock:
-                            self._sync_proc = p
-                        try:
-                            p.wait(timeout=90.0)
-                            reason = f"scp 退出码 {p.returncode}" if p.returncode else "文件为空或不存在"
-                        except subprocess.TimeoutExpired:
-                            p.kill()
-                            p.wait()
-                            reason = "scp 传输超时（90s）"
-                        if p.returncode == 0 and tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
-                            info = self.inspect_model(tmp_dst)
-                            if info.get("obs_dim") == 0 or info.get("num_actions") == 0:
-                                self.append_log("warn", f"未替换 {label}：模型文件校验失败")
-                                tmp_dst.unlink(missing_ok=True)
-                                continue
-                            os.replace(str(tmp_dst), str(dst_file))
-                            with self._lock:
-                                self._model_inspect_cache.clear()
-                            self.append_log(
-                                "ok",
-                                f"✅ 成功同步 [{label}] -> {dst_file.name}：{info['arch_label']} | {info['size_mb']} MB",
-                            )
-                            synced_count += 1
-                            break
-                        if tmp_dst.is_file():
-                            tmp_dst.unlink(missing_ok=True)
-                        self.append_log("warn", f"未拉取到 {label}：{reason}")
-                if synced_count == 0:
-                    self.append_log("error", "❌ 未能拉取到模型，请检查同步配置、SSH 连接和训练进度。")
-            except Exception as exc:
-                self.append_log("error", f"❌ 同步模型过程发生异常：{type(exc).__name__}")
-            finally:
-                if tmp_dst.is_file():
-                    try:
-                        tmp_dst.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                with self._lock:
-                    self._sync_proc = None
-                    self._syncing = False
-
-        try:
-            threading.Thread(target=_worker, daemon=True).start()
-        except RuntimeError:
-            with self._lock:
-                self._syncing = False
-            return False, "无法启动同步任务"
-        return True, "已开始从训练机同步 ONNX 模型"
+    def sync_model_disabled(self) -> tuple[bool, str]:
+        return False, "便携离线版未启用远端模型同步"
 
     _ALLOWED_OVERRIDE_KEYS: frozenset[str] = frozenset({
         "ocr", "match", "shadow", "board", "bench", "bench_slots", "equip_bag", "equip_slots", "shop",
@@ -5205,7 +5572,7 @@ class StrongholdWebController:
                 and not running):
             cfg = selection
         raw_cfg_brain = str(cfg.get("brain") or "").strip()
-        cfg_mp = str(cfg.get("model_path") or "").strip()
+        cfg_mp = normalize_model_id(cfg.get("model_path"))
         snap = self.get_ai_memory_state()
         snap_match = snap.get("match") if isinstance(snap, dict) and isinstance(snap.get("match"), dict) else {}
         has_cfg_mode = (
@@ -5898,6 +6265,100 @@ class StrongholdWebController:
                 continue
         return None, int(HTTPStatus.NOT_FOUND), f"主题资源不存在：{name}"
 
+    def _get_layout_review_store(self) -> Any:
+        from agent.layout_review import LayoutReviewStore
+
+        return LayoutReviewStore(base_root=self.root_dir)
+
+    def get_layout_review_history(
+        self, *, limit: int = 60, match_id: str | None = None
+    ) -> dict[str, Any]:
+        safe_limit = max(1, min(120, int(limit)))
+        clean_match = str(match_id or "").strip() or None
+        store = self._get_layout_review_store()
+        data = store.list_history(limit=safe_limit, match_id=clean_match)
+        if not isinstance(data, dict):
+            data = {}
+        return {
+            "ok": True,
+            "matches": list(data.get("matches") or ()),
+            "records": list(data.get("records") or ()),
+            "latest": data.get("latest"),
+            "store_path": str(data.get("store_path") or ""),
+        }
+
+    def get_layout_review_detail(self, record_id: str) -> tuple[bool, int, dict[str, Any]]:
+        clean_id = str(record_id or "").strip()
+        if not clean_id:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "缺少 record_id 参数"}
+        store = self._get_layout_review_store()
+        record = store.get_detail(clean_id)
+        if record is None:
+            return False, int(HTTPStatus.NOT_FOUND), {"ok": False, "error": f"未找到复盘记录：{clean_id}"}
+        return True, int(HTTPStatus.OK), {"ok": True, "record": record}
+
+    def run_layout_review_counterfactual(self, raw_payload: Any) -> tuple[bool, int, dict[str, Any]]:
+        if not isinstance(raw_payload, dict):
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "请求体必须为 JSON 对象"}
+        raw_rid = raw_payload.get("record_id")
+        record_id = raw_rid.strip() if isinstance(raw_rid, str) else ""
+        if not record_id:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "缺少有效的 record_id 参数"}
+        raw_uid = raw_payload.get("uid")
+        if isinstance(raw_uid, (bool, float)):
+            uid = None
+        else:
+            uid = self._strict_int(raw_uid)
+        if uid is None:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": "uid 必须为有效整数"}
+        if not self._counterfactual_lock.acquire(blocking=False):
+            return (
+                False,
+                int(HTTPStatus.TOO_MANY_REQUESTS),
+                {"ok": False, "error": "反事实真战验证正在计算中，请稍候片刻重试"},
+            )
+        try:
+            store = self._get_layout_review_store()
+            record = store.get_detail(record_id)
+            if record is None:
+                return False, int(HTTPStatus.NOT_FOUND), {"ok": False, "error": f"未找到复盘记录：{record_id}"}
+            after_plan = record.get("after_plan")
+            if isinstance(after_plan, list):
+                known_uids: set[int] = set()
+                for item in after_plan:
+                    if isinstance(item, dict) and "uid" in item:
+                        parsed_uid = self._strict_int(item.get("uid"))
+                        if parsed_uid is not None:
+                            known_uids.add(parsed_uid)
+                if uid not in known_uids:
+                    return False, int(HTTPStatus.NOT_FOUND), {"ok": False, "error": f"该回合未找到干员 uid={uid}"}
+            from agent.layout_review import evaluate_operator_counterfactual
+
+            result = evaluate_operator_counterfactual(record, uid)
+            return (
+                True,
+                int(HTTPStatus.OK),
+                {
+                    "ok": True,
+                    "record_id": record_id,
+                    "uid": uid,
+                    "counterfactual": result,
+                },
+            )
+        except KeyError as exc:
+            return False, int(HTTPStatus.NOT_FOUND), {"ok": False, "error": f"该回合未找到干员 uid={uid}：{exc}"}
+        except ValueError as exc:
+            return False, int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return False, int(HTTPStatus.INTERNAL_SERVER_ERROR), {"ok": False, "error": f"反事实真战验证失败：{exc}"}
+        finally:
+            self._counterfactual_lock.release()
+
+    def clear_layout_review_history(self) -> dict[str, Any]:
+        store = self._get_layout_review_store()
+        cleared = int(store.clear() or 0)
+        return {"ok": True, "cleared": cleared}
+
 
 class _StrongholdHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
@@ -6094,8 +6555,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     ).encode("utf-8")
                     self._send_bytes(missing_html, "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
                     return
-                from agent.leaderboard import workbench_page
-                self._send_bytes(workbench_page(lb_path.read_bytes(), ctrl), "text/html; charset=utf-8")
+                self._send_bytes(lb_path.read_bytes(), "text/html; charset=utf-8")
                 return
             # Only bundled top-level assets are public. A custom UI root may
             # override a bundled module, but cannot publish arbitrary files.
@@ -6189,6 +6649,48 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                 qs = parse_qs(parsed.query)
                 mid = (qs.get("map_id") or [""])[0]
                 self._send_json(ctrl.get_presets_payload(map_id=mid or None))
+                return
+            if path == "/api/uabq_gf/prefs":
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"ok": False, "error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                qs = parse_qs(parsed.query)
+                model_key = normalize_model_id((qs.get("model") or ["uabq_gf_split"])[0]) or "uabq_gf_split"
+                if model_key not in BUNDLED_POLICIES:
+                    self._send_json({"ok": False, "error": f"没有对应的本机策略：{model_key}"}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(ctrl.uabq_gf_preferences_payload(model_key, None))
+                return
+            if path == "/api/layout-review/history":
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"ok": False, "error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    raw_limit = int((qs.get("limit") or ["60"])[0] or 60)
+                except (TypeError, ValueError):
+                    raw_limit = 60
+                match_id = (qs.get("match_id") or [""])[0].strip() or None
+                try:
+                    self._send_json(ctrl.get_layout_review_history(limit=raw_limit, match_id=match_id))
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": f"读取摆位复盘历史失败：{exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            if path == "/api/layout-review/detail":
+                valid, message = self._check_local_origin()
+                if not valid:
+                    self._send_json({"ok": False, "error": message}, HTTPStatus.FORBIDDEN)
+                    return
+                qs = parse_qs(parsed.query)
+                rec_id = (qs.get("record_id") or [""])[0].strip()
+                try:
+                    _ok, status_code, resp_obj = ctrl.get_layout_review_detail(rec_id)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": f"读取摆位复盘详情失败：{exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                self._send_json(resp_obj, status_code)
                 return
             if path == "/api/roi-frame":
                 frame_id = (parse_qs(parsed.query).get("id") or [""])[0]
@@ -6434,11 +6936,58 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                         return
                     self._parse_content_length(limit=8192)
                     body, err = self._read_json_strict()
-                    key = (body or {}).get("model")
+                    raw_key = (body or {}).get("model")
+                    key = normalize_model_id(raw_key) if isinstance(raw_key, str) else None
                     if err or not isinstance(key, str) or key not in BUNDLED_POLICIES:
                         self._send_json({"error": err or "没有对应的本机策略"}, HTTPStatus.BAD_REQUEST)
                         return
-                    self._send_json(BUNDLED_POLICIES[key].preferences(ctrl.root_dir, body.get("patch")))
+                    self._send_json(ctrl.uabq_gf_preferences_payload(key, body.get("patch")))
+                    return
+                if path == "/api/uabq_gf/prefs":
+                    valid, message = self._check_local_origin()
+                    if not valid:
+                        self._send_json({"ok": False, "error": message}, HTTPStatus.FORBIDDEN)
+                        return
+                    self._parse_content_length(limit=8192)
+                    body, err = self._read_json_strict()
+                    if err or body is None:
+                        self._send_json({"ok": False, "error": err or "请求体格式错误"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    qs = parse_qs(urlparse(self.path).query)
+                    raw_model = body.get("model") or (qs.get("model") or ["uabq_gf_split"])[0]
+                    model_key = normalize_model_id(raw_model) or "uabq_gf_split"
+                    if model_key not in BUNDLED_POLICIES:
+                        self._send_json({"ok": False, "error": f"没有对应的本机策略：{model_key}"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    patch = body.get("patch") if isinstance(body.get("patch"), dict) else {
+                        k: v for k, v in body.items() if k != "model"
+                    }
+                    self._send_json(ctrl.uabq_gf_preferences_payload(model_key, patch))
+                    return
+                if path == "/api/layout-review/counterfactual":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    raw_obj, read_err = self._read_json_strict()
+                    if read_err is not None:
+                        self._send_json({"ok": False, "error": read_err}, HTTPStatus.BAD_REQUEST)
+                        return
+                    _ok, status_code, resp_obj = ctrl.run_layout_review_counterfactual(raw_obj)
+                    self._send_json(resp_obj, status_code)
+                    return
+                if path == "/api/layout-review/clear":
+                    ok_orig, orig_err = self._check_local_origin()
+                    if not ok_orig:
+                        self._send_json({"ok": False, "error": orig_err}, HTTPStatus.FORBIDDEN)
+                        return
+                    length = self._parse_content_length(limit=4096)
+                    if length > 0:
+                        self.rfile.read(length)
+                    try:
+                        self._send_json(ctrl.clear_layout_review_history())
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": f"清空摆位复盘失败：{exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
                     return
                 if path == "/api/weights/import":
                     valid, message = self._check_local_origin()
@@ -6507,12 +7056,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
                     self._send_json({"ok": ok, "message": msg})
                     return
                 if path == "/api/sync-model":
-                    valid, message = self._check_local_origin()
-                    if not valid:
-                        self._send_json({"error": message}, HTTPStatus.FORBIDDEN)
-                        return
-                    ok, msg = ctrl.sync_model_from_5090()
-                    self._send_json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+                    self._send_json({"ok": False, "message": "便携离线版未启用远端模型同步"}, HTTPStatus.NOT_FOUND)
                     return
                 if path == "/api/clear-logs":
                     ctrl.clear_logs()
@@ -6718,11 +7262,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8765, controller: Strongh
             except OSError as exc:
                 if path not in ("/api/manual/settings", "/api/manual/command"):
                     raise
-                if isinstance(exc, PermissionError):
-                    msg = ("手动控制未保存，原设置已保留。请检查操作偏好文件和所在目录的写入权限，"
-                           "或关闭占用该文件的程序后重试。")
-                else:
-                    msg = f"手动控制未保存，请重试：{exc}"
+                msg = f"手动控制未保存，请重试：{exc}"
                 ctrl.append_log("error", msg)
                 self._send_json({"ok": False, "message": msg, "manual": ctrl.get_manual_control()},
                                 HTTPStatus.SERVICE_UNAVAILABLE)

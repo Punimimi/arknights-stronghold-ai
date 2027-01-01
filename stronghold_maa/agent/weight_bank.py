@@ -23,7 +23,7 @@ from . import rain040
 from .model_catalog import digest, require, _safe_path
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_COND_V031_ID, COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED,
-    ALPHAARK_V040_ID, LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
+    ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID, LAYOUT_PROFILES, NATIVE_CARRY_IDS, NATIVE_PROFILES, RAIN_ID, SIRACUSA_V23_ID,
     UNIVERSAL_ALPHAARK_IDS, UNIFIED_METAV3_ID, VICTORIA_V1_ID, WEIGHT_COMPAT_IDS,
 )
 
@@ -43,6 +43,8 @@ _U32 = struct.Struct("<Q")
 def paths(key: str) -> tuple[str, str]:
     """Only accept code-owned file names."""
     require(key in WEIGHT_COMPAT_IDS, "需要选择已登记的原生经济模型")
+    if key == ALPHAARK_R4GAIN_ID:
+        key = ALPHAARK_V040_ID
     if key in COMMUNITY_NATIVE_IDS:
         from .alphaark_community import COMMUNITY_RUNNER_SPECS
         desc = COMMUNITY_RUNNER_SPECS[key]["profile_data"]
@@ -68,6 +70,9 @@ def check_base(key: str, root: Path, *, force=True):
     if key == RAIN_ID:
         from .alphaark_rain import check_rain
         return check_rain(root=root, force=force)
+    if key == ALPHAARK_R4GAIN_ID:
+        from . import alphaark_r4gain
+        return alphaark_r4gain.check(alphaark_r4gain._app_from_base(root), force=force)
     raise ValueError("不支持这个经济模型")
 
 
@@ -132,7 +137,7 @@ def _layout_schema(h):
 def _choices(key):
     if key in (ALPHAARK_COND_V031_ID, "solo20"):
         return LAYOUT_PROFILES
-    if key == ALPHAARK_V040_ID or key in OPS15:
+    if key in (ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID) or key in OPS15:
         return (key,)
     if key in _SHARED:
         return _SHARED
@@ -140,7 +145,7 @@ def _choices(key):
 
 
 def _format(key):
-    return "GenRS5" if key == ALPHAARK_V040_ID else "GenRS4" if key in LAYOUT_PROFILES else "GenRS1"
+    return "GenRS5" if key in (ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID) else "GenRS4" if key in LAYOUT_PROFILES else "GenRS1"
 
 
 def _automatic(app, key):
@@ -284,6 +289,20 @@ def list_weights(app: Path, keys) -> dict:
             format=_format(ALPHAARK_V040_ID), compatible=[ALPHAARK_V040_ID],
             weight_base=ALPHAARK_V040_ID, economy_label="幻雨之秋 · hs040_r3_it3",
         )
+    if ALPHAARK_R4GAIN_ID in installed:
+        from . import alphaark_r4gain
+        if alphaark_r4gain.installed(app):
+            economy_base, placement = paths(ALPHAARK_V040_ID)
+            base_folder = alphaark_r4gain.base_for(app)
+            if all((base_folder / p).is_file() for p in (economy_base, placement)):
+                placement_rel = f"{base_folder.relative_to(app).as_posix()}/{placement}"
+                result["bases"][ALPHAARK_R4GAIN_ID] = dict(
+                    economy=alphaark_r4gain.economy_rel(),
+                    placement=placement_rel,
+                    label=alphaark_r4gain.TITLE, arch=profiles.switches(ALPHAARK_V040_ID)["arch"],
+                    format=_format(ALPHAARK_R4GAIN_ID), compatible=[ALPHAARK_R4GAIN_ID],
+                    weight_base=ALPHAARK_R4GAIN_ID, economy_label="幻雨之秋 · 0.4.0 R4gain",
+                )
     for kind in KINDS:
         try:
             folder = _folder(app, kind)
@@ -322,6 +341,13 @@ def resolve_layout(app: Path, keys, choice: str = DEFAULT) -> str:
 def selection(app: Path, key: str, economy=ORIGINAL, placement=DEFAULT) -> dict:
     require(isinstance(economy, str) and isinstance(placement, str), "权重编号无效")
     require(key in (*WEIGHT_COMPAT_IDS, "solo20"), "此模型不接受独立权重")
+    if key == ALPHAARK_R4GAIN_ID:
+        from . import alphaark_r4gain
+        alphaark_r4gain.check(app)
+        require(economy in (ORIGINAL, DEFAULT, ALPHAARK_R4GAIN_ID, alphaark_r4gain.SHA256)
+                and placement in (DEFAULT, ORIGINAL, ALPHAARK_R4GAIN_ID, ALPHAARK_V040_ID),
+                "R4gain 固定使用内置权重与官方 0.4.0 摆位")
+        return {"base": ALPHAARK_R4GAIN_ID, "economy": ORIGINAL, "placement": ORIGINAL}
     rain = rain040.active(app, key)
     if rain:
         # Store the selection under Rain so auto-switching to the official model
@@ -423,7 +449,7 @@ def _probe(key, root: Path, kind: str, data: Path):
     from .alphaark_runtime import AlphaArkRuntime
     from .alphaark_community import COMMUNITY_EXPECTED_STATUS
 
-    flags = profiles.switches(key)
+    flags = profiles.switches(ALPHAARK_V040_ID if key == ALPHAARK_R4GAIN_ID else key)
     expected = COMMUNITY_EXPECTED_STATUS.get(key) or {"econ": flags["econ"], "placement": flags["placement"]}
     runner = AlphaArkRuntime(root=root, checker=lambda force: check_base(key, root, force=force),
                               expected_version=expected, weight_probe=(kind, data))
@@ -445,6 +471,7 @@ def import_weight(app: Path, key: str, kind: str, name: str, raw: bytes) -> dict
     require(kind in KINDS and isinstance(name, str) and _LABEL.fullmatch(name.strip()),
             "请输入 1 到 64 字的名称，可用中文、英文、数字、空格、点、括号和短横线")
     require(key in UNIVERSAL_ALPHAARK_IDS, "请先选择已安装的基础经济模型")
+    require(key != ALPHAARK_R4GAIN_ID, "R4gain 使用独立内置权重，不接受额外导入权重")
     if rain040.active(app, key) or (key == RAIN_ID and kind == "economy"
                                      and hashlib.sha256(raw).hexdigest() == rain040.SHA256):
         key = ALPHAARK_V040_ID

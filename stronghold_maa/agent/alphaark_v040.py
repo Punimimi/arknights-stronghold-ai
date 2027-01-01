@@ -125,8 +125,14 @@ def layout_note(options, reply, skipped):
 class _SharedRuntime(AlphaArkRuntime):
     coop = False
     rain = False
+    r4gain = False
 
     def _assets(self):
+        if self.r4gain:
+            from . import alphaark_r4gain, weight_bank
+            path = alphaark_r4gain.verified_weight_for_base(self._root)
+            return self._weights.enter_context(
+                weight_bank.mount(self._root, None, candidate=("economy", path)))
         if not self.rain:
             return super()._assets()
         from . import rain040, weight_bank
@@ -139,13 +145,13 @@ class _SharedRuntime(AlphaArkRuntime):
             argv.insert(3, "--coop")
         return argv, {**expected, "coop": self.coop}
 
-    def for_mode(self, coop, op, state, *, rain=False):
+    def for_mode(self, coop, op, state, *, rain=False, r4gain=False):
         # Both the layer table and the economic network are process constants.
         # Switch them under the same lock, including when reusing a cached brain.
         with self._lock:
-            if (self.coop, self.rain) != (coop, rain):
+            if (self.coop, self.rain, self.r4gain) != (coop, rain, r4gain):
                 self.close()
-                self.coop, self.rain = coop, rain
+                self.coop, self.rain, self.r4gain = coop, rain, r4gain
             previous = self.timeout
             try:
                 if op == "layout" and state and state.get("search") is True:
@@ -158,14 +164,40 @@ class _SharedRuntime(AlphaArkRuntime):
 _worker = _SharedRuntime(root=ROOT, checker=check, expected_version=VERSION)
 atexit.register(_worker.close)
 
+_r4gain_worker = None
+
+
+def _r4gain_runtime():
+    global _r4gain_worker
+    if _r4gain_worker is None:
+        from . import alphaark_r4gain
+        _r4gain_worker = _SharedRuntime(root=alphaark_r4gain.BASE, checker=alphaark_r4gain.check_runtime,
+                                        expected_version=VERSION)
+        _r4gain_worker.r4gain = True
+        atexit.register(_r4gain_worker.close)
+    return _r4gain_worker
+
 
 @dataclass(frozen=True)
 class Runner:
     coop: bool
     rain: bool = False
+    r4gain: bool = False
 
     def request(self, op: str, state: dict | None = None) -> dict:
-        return _worker.for_mode(self.coop, op, state, rain=self.rain)
+        return _worker.for_mode(self.coop, op, state, rain=self.rain, r4gain=self.r4gain)
 
     def close(self):
         _worker.close()
+
+
+@dataclass(frozen=True)
+class R4gainRunner:
+    coop: bool
+
+    def request(self, op: str, state: dict | None = None) -> dict:
+        return _r4gain_runtime().for_mode(self.coop, op, state, rain=False, r4gain=True)
+
+    def close(self):
+        if _r4gain_worker is not None:
+            _r4gain_worker.close()

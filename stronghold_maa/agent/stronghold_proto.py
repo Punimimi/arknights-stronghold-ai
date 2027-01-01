@@ -364,6 +364,32 @@ class Roster:
     unknown_item_ids: tuple[int, ...] = ()
 
 
+def _single_equipped_item(before: Roster | None, after: Roster | None) -> tuple[int, int] | None:
+    """Return the loose item and wearer IDs only for a single unambiguous transfer."""
+    if (not before or not after or before.unknown_char_ids or after.unknown_char_ids
+            or before.unknown_item_ids or after.unknown_item_ids
+            or len(before.chars) != len(after.chars) or len(before.items) != len(after.items)
+            or set(before.items) != set(after.items)):
+        return None
+    prior = {u.entity_id: u for u in before.chars}
+    items = {item.entity_id for item in before.items}
+    ids = items | prior.keys()
+    if (len(ids) != len(before.chars) + len(before.items) or any(uid <= 0 for uid in ids)
+            or prior.keys() != {u.entity_id for u in after.chars}):
+        return None
+    changed = [u for u in after.chars if prior[u.entity_id] != u]
+    if len(changed) != 1:
+        return None
+    new = changed[0]
+    old = prior[new.entity_id]
+    if new.chess != old.chess or not new.equips or new.equips[:-1] != old.equips:
+        return None
+    bound = [uid for u in after.chars for uid in u.equips]
+    if len(set(bound)) != len(bound) or not items.issuperset(bound):
+        return None
+    return new.equips[-1], new.entity_id
+
+
 def _single_removed_item(before: Roster | None, after: Roster | None) -> int | None:
     """Identify a single removed loose item, even if a hidden item fills its slot."""
     if (not before or not after or len(before.items) != len(after.items) + 1
@@ -5484,6 +5510,82 @@ class StrongholdBinaryDecoder:
             "is_decision_phase": False, "in_promo_pick": False, "roster_known": False,
         }
 
+    def _simulation_team(self, segs, bonds, rnd):
+        """Only exact, seated 302 segments. Never project foreign entities into the local roster."""
+        rows = {seg.head.seat: seg for seg in segs if seg.head and seg.head.round == rnd}
+        if not self.my_seat or self.my_seat not in rows or len(rows) < 2:
+            return {}
+        mates = []
+        teammates_info = []
+        profiles = getattr(self, "player_profiles", None) or {}
+        for seat, seg in sorted(rows.items()):
+            if seat == self.my_seat:
+                continue
+            h = seg.head
+            prof = profiles.get(seat)
+            nick = str(getattr(prof, "nick", "") or "")
+            init_band = str(getattr(prof, "initial_band_id", "") or "")
+            bond_rows_for_seat = [
+                row
+                for tb in bonds
+                if tb.seat == seat
+                for row in tb.table.rows
+                if row.identifier in self.catalog.bond_id_by_num
+            ]
+            layers = {
+                self.catalog.bond_id_by_num[row.identifier]: row.stack_count
+                for row in bond_rows_for_seat
+                if row.stack_count > 0
+            }
+            bond_counts = {
+                self.catalog.bond_id_by_num[row.identifier]: row.char_count
+                for row in bond_rows_for_seat
+                if row.char_count > 0
+            }
+            active_bonds = [
+                self.catalog.bond_id_by_num[row.identifier]
+                for row in bond_rows_for_seat
+                if row.active
+            ]
+            if not h.hp:
+                mates.append(None)
+                teammates_info.append(dict(
+                    seat=seat, nick=nick, initial_band_id=init_band, round=rnd,
+                    hp=0, level=h.level, board=[], layers=layers,
+                    bond_counts=bond_counts, active_bonds=active_bonds,
+                ))
+                continue
+            chars = {ch.entity_id: ch for ch in seg.chars}
+            items = {it.entity_id: it for it in seg.items}
+            board = []
+            for unit in seg.units:
+                if unit.f != 0 or unit.e not in chars:
+                    continue
+                cell = proto_xy_to_col_row(unit.x, unit.y)
+                if cell is None:
+                    continue
+                char = chars[unit.e]
+                name, elite = self._resolve_char(char.chess, seat)
+                gear = []
+                for uid in char.equips:
+                    if uid in items:
+                        item, golden = self._resolve_item(items[uid].chess)
+                        gear.append(dict(name=item, elite=golden))
+                board.append(dict(uid=101+len(board), cell=list(cell), dir=proto_dir_to_facing(unit.d),
+                                  name=name, elite=elite, items=gear))
+            teammates_info.append(dict(
+                seat=seat, nick=nick, initial_band_id=init_band, round=rnd,
+                hp=h.hp, level=h.level, board=board, layers=layers,
+                bond_counts=bond_counts, active_bonds=active_bonds,
+            ))
+            if seg.unknown_char_ids or seg.unknown_item_ids:
+                continue
+            mates.append(dict(round=rnd, hp=h.hp, level=h.level, cap=min(12, max(8, len(board))), board=board, layers=layers))
+        result = {"mates": mates, "teammates_info": teammates_info}
+        if len(rows) == 4:
+            result["team_lp"] = sum(x.head.hp for x in rows.values())
+        return result
+
     def _on_302(self, data: bytes, ts_sec: float, out: list[tuple[str, dict[str, Any], float]]) -> None:
         signal = parse_game_phase(data)
         team_bonds = sorted(
@@ -5788,6 +5890,8 @@ class StrongholdBinaryDecoder:
             "roster_known": bool(self.roster is not None),
             "source_msg": 302,
         }
+        if mine_exact and payload["is_rest_phase"] and (self.mode_id or "").startswith("mode_multi_"):
+            payload.update(self._simulation_team(segs, team_bonds, round_num))
         if signal is not None and signal.code == 3 and payload["is_rest_phase"]:
             # 只作重连去重标识，绝不用服务器时间减去本机系统时间。
             deadline = _u64(data, 3)
@@ -5972,6 +6076,10 @@ class StrongholdBinaryDecoder:
             removed_id = _single_removed_item(previous_roster, roster)
             if removed_id is not None:
                 payload["removed_unbound_item_id"] = removed_id
+            else:
+                worn = _single_equipped_item(previous_roster, roster)
+                if worn is not None:
+                    payload["equipped_item_id"], payload["equipped_recipient_id"] = worn
         if self.my_seat is not None:
             payload["my_seat"] = self.my_seat
         if self.mode_id:
@@ -5985,6 +6093,9 @@ class StrongholdBinaryDecoder:
         covenant_layers = self._covenant_layers_dict()
         if self.bond_rows:
             payload["covenant_layers"] = covenant_layers
+            if bond_table is None:
+                # Cached stacks can still be displayed, but cannot prove an item effect.
+                payload["covenant_layers_observed"] = False
         if self._wave_enemy_key or self._wave_extra_enemies:
             payload["wave_enemy_key"] = self._wave_enemy_key
             payload["wave_enemies"] = [*self._wave_enemies, *self._wave_extra_enemies]

@@ -540,7 +540,7 @@ function setPerceptionMode(mode, opts) {
   }
 
   const row = byId("packetSourceRow");
-  if (row) row.hidden = next !== "packet_fast";
+  if (row && !row.closest("#secPercept")) row.hidden = next !== "packet_fast";
 
   renderPacketStatus(currentPacketStatus);
   if (next === "packet_fast") {

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .decision import ASSISTED, decision_mode as resolve_decision_mode
-from .model_registry import NATIVE_IDS
+from .model_registry import NATIVE_IDS, normalize_model_id
 from .model_router import VIRTUAL_ROUTE_IDS
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +86,7 @@ def parse_pivot_model_mode(raw: str | Path | None) -> str | None:
 
 def route_decision_mode(brain: str, model_path: str, requested: Any = None) -> str:
     """Only ordinary ONNX models have a selectable decision mode."""
+    model_path = normalize_model_id(model_path)
     if brain != "onnx" or model_path in NATIVE_IDS or model_path in VIRTUAL_ROUTE_IDS:
         return ASSISTED
     return resolve_decision_mode(requested, pivot=parse_pivot_model_mode(model_path) is not None)

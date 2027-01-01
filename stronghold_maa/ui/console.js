@@ -128,16 +128,16 @@ async function onFarmBadgesChange() {
 }
 
 // A modal makes the background inert. Keep the same controls, pending state and handlers.
-const controlDialogs = [byId("settingsDialog"), byId("utilityDock")];
+const controlDialogs = [byId("settingsDialog"), byId("strategyDrawer")].filter(Boolean);
 for (const dialog of controlDialogs) dialog.addEventListener("toggle", syncControls);
 
 function placeTaskControls(running) {
   const dialog = running && controlDialogs.find(d => d.open);
-  const anchor = !dialog ? byId("openProgramUpdates")
-    : dialog.id === "settingsDialog" ? byId("settingsBuildInfo")
-    : dialog.querySelector(".sub-dock-bar .icon-btn");
+  const anchor = !dialog ? byId("btnOpenStrategyDrawer") || byId("openProgramUpdates")
+    : dialog.id === "settingsDialog" ? byId("settingsProgramUpdates")
+    : dialog.querySelector(".wb-drawer-head .icon-btn");
   const controls = byId("taskControls");
-  if (controls.nextElementSibling !== anchor) anchor.before(controls);
+  if (controls && anchor && controls.nextElementSibling !== anchor) anchor.before(controls);
   return Boolean(dialog);
 }
 
@@ -169,10 +169,9 @@ function syncControls() {
     topStop.hidden = !running || (!inDialog && activeMainTab === "main" && !expanded);
     topStop.disabled = stopBtn ? stopBtn.disabled : true;
   }
+  const setTxt = (node, txt) => { if (node && node.textContent !== txt) node.textContent = txt; };
   const startLabel = byId("startLabel");
-  if (startLabel) {
-    startLabel.textContent = pendingTask === "start" ? "正在启动" : (running ? "任务运行中" : modes[currentMode][0]);
-  }
+  setTxt(startLabel, pendingTask === "start" ? "正在启动" : (running ? "任务运行中" : modes[currentMode][0]));
   const modeHint = byId("modeHint");
   const forceContinue = byId("chkForceContinue")?.checked;
   const [manualLabel, color] = manualBadgeState(lastTaskStatus, lastTaskMode, {
@@ -183,11 +182,11 @@ function syncControls() {
     force_continue: forceContinue,
   });
   const state = byId("taskControlState");
-  if (inDialog && state.textContent !== manualLabel) state.textContent = manualLabel;
+  if (inDialog) setTxt(state, manualLabel);
   const badge = byId("manualBadge");
   if (badge) {
-    badge.textContent = manualLabel;
-    badge.style.color = color;
+    setTxt(badge, manualLabel);
+    if (badge.style.color !== color) badge.style.color = color;
   }
   if (modeHint) {
     const autoModel = isOnnxPureModelMode() || document.body.classList.contains("use-alphaark");
@@ -196,13 +195,13 @@ function syncControls() {
       : currentMode === "auto" && autoModel
         ? (forceContinue ? "遇障自动复核，跳过存疑操作，不自动暂停" : "按模型指令操作，无法确认时暂停")
         : modes[currentMode][1];
-    modeHint.textContent = !connected
+    setTxt(modeHint, !connected
       ? "等待本地服务连接"
       : !metadataReady
         ? "正在读取配置"
         : unavailable
           ? "引擎不可用，请检查压缩包是否完整解压"
-          : running ? manualLabel : channelIssue || idleHint;
+          : running ? manualLabel : channelIssue || idleHint);
   }
   const repeat = byId("chkAutoNext");
   const mode = running ? lastTaskMode : currentMode;
@@ -216,25 +215,25 @@ function syncControls() {
     if (locked || paired) farm.checked = false;
     farm.disabled = repeat.disabled || locked || paired || mode !== "auto";
     const farmHint = byId("badgeFarmHint");
-    if (farmHint) {
-      farmHint.textContent = paired ? "专属搭配不轮换策略" : locked ? "请先取消手选锁定" :
-        mode !== "auto" ? "自动托管时生效" :
-        farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
-        running && !farm.checked ? "已关闭" : "彩标跳过，金标继续";
-    }
+    setTxt(farmHint, paired ? "专属搭配不轮换策略" : locked ? "请先取消手选锁定" :
+      mode !== "auto" ? "自动托管时生效" :
+      farm.checked && !byId("chkAutoPickStrategy").checked ? "自动选策已关闭" :
+      running && !farm.checked ? "已关闭" : "彩标跳过，金标继续");
   }
   const repeatHint = byId("repeatHint");
   const coop = (running ? activeTaskConfig?.play_mode : brainZone) === "coop";
-  repeatHint.textContent = mode !== "auto" ? "自动托管时生效" :
+  setTxt(repeatHint, mode !== "auto" ? "自动托管时生效" :
     savingLoop ? "正在更新…" : !repeat.checked ? "结算后停止" : (farm && farm.checked) ? "刷满彩标后换策略" :
-    coop ? "自动搜寻队友" : paired ? "每局重新核对搭配" : "优先沿用上局策略";
-  repeatHint.title = repeat.title = (coop
+    coop ? "自动搜寻队友" : paired ? "每局重新核对搭配" : "优先沿用上局策略");
+  const nextTitle = (coop
     ? "开启后从联合模拟大厅自动搜寻队友，沿用当前难度和搜寻方式。"
     : paired ? "每局重新核对主盟约和指挥官，临时换模只影响当局。"
     : "自动选策优先沿用上局实选。手选和锁定策略优先。")
     + "关闭时同时关闭刷角标，打完本局停在战报页。";
-  byId("setupSummary").textContent = (coop ? "联机" : "单人") + " · "
-    + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式");
+  if (repeatHint && repeatHint.title !== nextTitle) repeatHint.title = nextTitle;
+  if (repeat && repeat.title !== nextTitle) repeat.title = nextTitle;
+  setTxt(byId("setupSummary"), (coop ? "联机" : "单人") + " · "
+    + ([...document.querySelectorAll(".mode-opt")].find(el => el.dataset.mode === mode)?.querySelector("b")?.textContent || "选择模式"));
   const qPause = byId("btnQuickPause");
   if (qPause) qPause.style.display = running && ["auto", "single"].includes(lastTaskMode) ? "" : "none";
   document.querySelectorAll(".mode-opt").forEach(el => {
@@ -287,7 +286,6 @@ async function submitTask(kind, payload) {
 
 function startIssue() {
   if (manualWritesPending || pauseSaving) return "正在保存操作偏好…";
-  if (manualControlUnavailable) return manualControlIssue || "暂时无法读取操作偏好";
   if (byId("selDevice").value === "ldplayer9" && lastLdAddress && !onlineLdAddresses.has(lastLdAddress)) {
     return "请核对雷电实例 " + lastLdAddress + " 是否在线，或重新选择雷电实例";
   }
@@ -611,20 +609,6 @@ async function loadMeta() {
     syncCustomSelect(selMap);
   }
 
-  const selPresetMap = byId("selPresetMap");
-  if (selPresetMap) {
-    const oldPm = selPresetMap.value || presetDraft.map_id || "m01";
-    selPresetMap.innerHTML = "";
-    allMaps.forEach(m => {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = `${m.id} ${m.name}`;
-      selPresetMap.appendChild(opt);
-    });
-    if (mapById.has(oldPm)) selPresetMap.value = oldPm;
-    syncCustomSelect(selPresetMap);
-  }
-
   if (typeof renderEdStrategyOptions === "function") {
     renderEdStrategyOptions();
   }
@@ -752,15 +736,15 @@ async function loadMeta() {
     renderSelectedModelInfo();
   }
   renderCoopModels();
-
-  if (data.presets_state) {
-    applyPresetsState(data.presets_state, presetDraftLoaded);
-  } else {
-    renderPresetAll();
+  if (typeof loadLiveUabqGlobalPrefs === "function") {
+    loadLiveUabqGlobalPrefs(data.bosses);
+  } else if (typeof populateBossOverrideSelects === "function" && Array.isArray(data.bosses)) {
+    populateBossOverrideSelects(data.bosses);
   }
+
   renderEmptySlotsPlaceholders();
 
-  if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
+  if (latestAiMemory && activeMainTab === "main" && activeDockTab === "shadow") renderSupplies(latestAiMemory);
   if (typeof renderEdAllVisual === "function") renderEdAllVisual();
 }
 
@@ -1191,15 +1175,31 @@ async function onSelMapChange() {
 
 // ── 设置弹窗、人工接管与日志流 ──
 function openSettingsPanel(id) {
-  byId("settingsDialog").showModal();
+  if (id === "avoidPanel" || id === "readyReviewPanel") {
+    openStrategyDrawer("engine", id);
+    return;
+  }
+  const catMap = {
+    secDevice: "secDevice",
+    secPercept: "secPercept",
+    secVisionAi: "secPercept",
+    secGpu: "secGpu",
+    gpuPanel: "secGpu",
+    secModelLibrary: "secModelLibrary",
+    modelLibrary: "secModelLibrary",
+    secMaintenance: "secMaintenance",
+    secSlimWorkbench: "secMaintenance",
+  };
+  const cat = catMap[id] || activeSettingsCat || "secDevice";
+  const dlg = byId("settingsDialog");
+  if (dlg && !dlg.open) dlg.showModal();
+  if (typeof switchSettingsCategory === "function") switchSettingsCategory(cat, false);
+  const activeNav = byId(settingsCategories.find(([k]) => k === cat)?.[1] || "cfgTabDevice");
+  if (activeNav) activeNav.focus({ preventScroll: true });
   refreshVisionAiStatus();
   if (id) {
     const sec = byId(id);
-    if (sec) {
-      sec.open = true;
-      const sum = sec.querySelector("summary");
-      if (sum) sum.focus();
-    }
+    if (sec && sec !== byId(cat)) sec.scrollIntoView({ block: "nearest" });
   }
 }
 
@@ -1241,13 +1241,12 @@ function applyPauseState(mc) {
 
 function applyManualPreferences(mc) {
   manualControlUnavailable = Boolean(mc.control_unavailable);
-  manualControlIssue = mc.control_error || "";
   const setC = (id, val) => { const el = byId(id); if (el) el.checked = val; };
   setC("chkPauseBeforeReady", Boolean(mc.pause_before_ready));
   setC("chkForceContinue", mc.force_continue !== false);
   syncAutoModeHint();
   setC("chkAutoEquip", mc.auto_equip !== false);
-  setC("chkAutoCommanderSkill", mc.auto_commander_skill !== false);
+  setC("chkAutoCommanderSkill", mc.auto_commander_skill === true);
   setC("chkBlockRiskyFallbacks", mc.block_risky_fallbacks !== false);
   setC("chkVisionAiEnabled", mc.vision_ai_enabled === true);
   const visionMode = byId("vaiMode");
@@ -1255,6 +1254,10 @@ function applyManualPreferences(mc) {
   setC("chkShadowContinueOnTimeout", mc.shadow_continue_on_timeout !== false);
   setC("chkAutoRestartOnStall", mc.auto_restart_on_stall !== false);
   setC("chkAutoSellMuelsyse", mc.auto_sell_muelsyse === true);
+  setC("chkAutoHandAdviceEnabled", mc.auto_hand_advice_enabled === true);
+  setC("chkAutoCoopBeaconGift", mc.auto_coop_beacon_gift !== false);
+  const selBeaconTier = byId("selCoopBeaconMinTier");
+  if (selBeaconTier) selBeaconTier.value = String(mc.coop_beacon_min_tier || 5);
   setC("chkAutoPickReward", mc.auto_pick_reward !== false);
   setC("chkAutoPickStrategy", mc.auto_pick_strategy !== false);
   setC("chkClickInspect", mc.click_inspect_uncertain !== false);
@@ -1399,6 +1402,146 @@ function onShotBoxClick(ev) {
   sendManualCmd("manual_equip", { eq_slot: eqSlot, norm_x: nx, norm_y: ny });
 }
 
+let lastUabqDiagSig = "";
+
+function formatUabqLiveDiagnostics(aiMemory) {
+  const mem = aiMemory && typeof aiMemory === "object" && !aiMemory.empty ? aiMemory : null;
+  const uabq = (mem && mem.decision && typeof mem.decision === "object" && mem.decision.uabq_gf && typeof mem.decision.uabq_gf === "object")
+    ? mem.decision.uabq_gf
+    : null;
+  const rerank = (mem && mem.layout_rerank && typeof mem.layout_rerank === "object")
+    ? mem.layout_rerank
+    : null;
+  const uabqChips = [];
+  const rerankChips = [];
+  const steerMap = {
+    auto: "自动引导",
+    two_stage: "双阶段",
+    m3: "M3 对齐",
+    m1: "M1 屏蔽",
+    m0: "M0 全显",
+    deception_5x: "五倍引导",
+    none: "无引导",
+    off: "无引导",
+  };
+  if (uabq) {
+    if (uabq.econ_arch) {
+      uabqChips.push({ text: String(uabq.econ_arch), tone: "is-accent", title: "经济网络架构" });
+    }
+    if (uabq.steering_mode) {
+      const smKey = String(uabq.steering_mode);
+      uabqChips.push({ text: steerMap[smKey] || smKey, tone: "", title: `盟约引导模式：${smKey}` });
+    }
+    if (uabq.greed_stack_level !== undefined && uabq.greed_stack_level !== null && Number.isFinite(Number(uabq.greed_stack_level))) {
+      const reqG = Number(uabq.greed_stack_level);
+      const effG = (uabq.effective_greed_stack_level !== undefined && uabq.effective_greed_stack_level !== null && Number.isFinite(Number(uabq.effective_greed_stack_level)))
+        ? Number(uabq.effective_greed_stack_level)
+        : reqG;
+      const gText = Math.abs(effG - reqG) > 1e-3
+        ? `贪欲 ${reqG.toFixed(2)} → ${effG.toFixed(2)}`
+        : `贪欲 ${reqG.toFixed(2)}`;
+      uabqChips.push({ text: gText, tone: effG >= 0.75 ? "is-warn" : "", title: "贪欲叠层倾向（目标 / 实际生效）" });
+    }
+    if (uabq.dead_prob !== undefined && uabq.dead_prob !== null && Number.isFinite(Number(uabq.dead_prob))) {
+      const dp = Number(uabq.dead_prob);
+      const dpPct = dp <= 1.0 ? dp * 100.0 : dp;
+      const tone = dpPct >= 35 ? "is-danger" : (dpPct >= 15 ? "is-warn" : "is-ok");
+      uabqChips.push({ text: `致死 ${dpPct.toFixed(1)}%`, tone, title: "经济头预测当波致死风险" });
+    }
+    if (uabq.top1_foresight_pred !== undefined && uabq.top1_foresight_pred !== null) {
+      let fTxt = "";
+      if (typeof uabq.top1_foresight_pred === "number" && Number.isFinite(uabq.top1_foresight_pred)) {
+        fTxt = uabq.top1_foresight_pred.toFixed(1);
+      } else if (Array.isArray(uabq.top1_foresight_pred) && uabq.top1_foresight_pred.length) {
+        const nums = uabq.top1_foresight_pred.slice(0, 3).map(v => Number.isFinite(Number(v)) ? Number(v).toFixed(1) : String(v));
+        fTxt = nums.join("/");
+      } else if (typeof uabq.top1_foresight_pred === "string" && uabq.top1_foresight_pred.trim()) {
+        fTxt = uabq.top1_foresight_pred.trim();
+      }
+      if (fTxt) {
+        uabqChips.push({ text: `远见预测 ${fTxt}`, tone: "", title: "Top-1 动作远见收益预测" });
+      }
+    }
+    if (uabq.emergency_override === true) {
+      uabqChips.push({ text: "低血保命熔断", tone: "is-danger", title: "血量触发熔断阈值，已强制暂停贪欲与偏好并切保命" });
+    }
+  }
+  if (rerank) {
+    const bk = String(rerank.backend || rerank.requested_backend || "").trim();
+    if (bk) {
+      const bkLabel = bk === "rust" ? "Rust 推演" : (bk === "python_fallback" ? "Python 回退" : (bk === "python" ? "Python 推演" : bk));
+      const tipParts = [
+        rerank.fallback_reason ? `回退原因：${rerank.fallback_reason}` : "",
+        Number.isFinite(Number(rerank.elapsed_ms)) ? `耗时 ${Math.round(Number(rerank.elapsed_ms))}ms` : "",
+        Number.isFinite(Number(rerank.total_evals)) ? `评估 ${Number(rerank.total_evals)} 次` : "",
+        rerank.boss_id ? `Boss：${rerank.boss_id}` : "",
+        rerank.reposition_mode ? `换位：${rerank.reposition_mode}` : "",
+      ].filter(Boolean);
+      rerankChips.push({
+        text: bkLabel,
+        tone: bk === "rust" ? "is-accent" : (bk === "python_fallback" ? "is-warn" : ""),
+        title: tipParts.join(" · ") || "摆位推演重排引擎",
+      });
+    }
+    if (rerank.win_prob !== undefined && rerank.win_prob !== null && Number.isFinite(Number(rerank.win_prob))) {
+      const wp = Number(rerank.win_prob);
+      const wpPct = wp <= 1.0 ? wp * 100.0 : wp;
+      const tone = wpPct >= 70 ? "is-ok" : (wpPct >= 40 ? "is-warn" : "is-danger");
+      rerankChips.push({ text: `推演胜率 ${wpPct.toFixed(1)}%`, tone, title: "最优摆位候选预测胜率" });
+    }
+    if (rerank.boss_hp_remaining !== undefined && rerank.boss_hp_remaining !== null && Number.isFinite(Number(rerank.boss_hp_remaining))) {
+      const hp = Number(rerank.boss_hp_remaining);
+      const hpTxt = hp <= 0
+        ? "Boss 斩杀"
+        : (hp <= 1.0 ? `Boss 残血 ${(hp * 100).toFixed(1)}%` : (hp >= 10000 ? `Boss 残血 ${(hp / 10000).toFixed(1)}万` : `Boss 残血 ${Math.round(hp)}`));
+      rerankChips.push({ text: hpTxt, tone: hp <= 0 ? "is-ok" : "is-warn", title: "首领波推演剩余血量" });
+    }
+    if (typeof rerank.changed === "boolean") {
+      rerankChips.push({
+        text: rerank.changed ? "已优化站位" : "维持原位",
+        tone: rerank.changed ? "is-accent" : "",
+        title: "推演是否改选更优摆位",
+      });
+    }
+  }
+  return {
+    visible: uabqChips.length > 0 || rerankChips.length > 0,
+    uabqChips,
+    rerankChips,
+  };
+}
+
+function renderUabqLiveDiagnostics(aiMemory) {
+  const bar = byId("uabqLiveDiagBar");
+  if (!bar) return;
+  const info = formatUabqLiveDiagnostics(aiMemory);
+  const sig = JSON.stringify(info);
+  if (sig === lastUabqDiagSig) return;
+  lastUabqDiagSig = sig;
+  if (!info.visible) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  const renderChips = chips => chips.map(c =>
+    `<span class="uabq-diag-chip${c.tone ? " " + c.tone : ""}" title="${escHtml(c.title || "")}">${escHtml(c.text)}</span>`
+  ).join("");
+  const groups = [];
+  if (info.uabqChips.length) {
+    groups.push(`<div class="uabq-diag-group"><span class="uabq-diag-title">啊噗噜派</span>${renderChips(info.uabqChips)}</div>`);
+  }
+  if (info.rerankChips.length) {
+    groups.push(`<div class="uabq-diag-group"><span class="uabq-diag-title">摆位推演</span>${renderChips(info.rerankChips)}</div>`);
+  }
+  bar.innerHTML = groups.join("");
+  bar.hidden = false;
+}
+
+if (typeof window !== "undefined") {
+  window.formatUabqLiveDiagnostics = formatUabqLiveDiagnostics;
+  window.renderUabqLiveDiagnostics = renderUabqLiveDiagnostics;
+}
+
 // 日志、游标和计数由同一份状态快照驱动，旧请求不能覆盖刚提交的任务。
 async function pollStatus() {
   if (pollingInFlight || pendingTask || savingLoop) return;
@@ -1440,26 +1583,11 @@ async function pollStatus() {
       cacheEl.textContent = `${Number(d.cache_mb).toFixed(1)}\u00a0MB`;
     }
 
-    if (d.active_preset !== undefined) {
-      const changed = JSON.stringify(activePresetLive) !== JSON.stringify(d.active_preset);
-      activePresetLive = d.active_preset || null;
-      if (d.preset_summary) {
-        presetsState.enabled = Boolean(d.preset_summary.enabled);
-        presetsState.active_id = d.preset_summary.active_id || "";
-      }
-      if (changed) {
-        if (activePresetLive) {
-          const others = presetsState.presets.filter(p => p.id !== activePresetLive.id);
-          presetsState.presets = [...others, activePresetLive];
-        }
-        syncPresetStatusBadges();
-
-        if (latestAiMemory && byId("utilityDock").open && activeDockTab === "shadow") renderSupplies(latestAiMemory);
-      }
-    }
-
     if (d.manual && !pauseSaving) applyPauseState(d.manual);
     if (d.manual && !manualWritesPending) applyManualPreferences(d.manual);
+    if (Array.isArray(d.bosses) && d.bosses.length && typeof populateBossOverrideSelects === "function" && (!liveUabqBossCatalog || !liveUabqBossCatalog.length)) {
+      populateBossOverrideSelects(d.bosses);
+    }
 
     if (d.ai_memory && !d.ai_memory.empty) {
       // Advice can finish or be withdrawn after the board snapshot was saved.
@@ -1472,8 +1600,12 @@ async function pollStatus() {
         lastMemSig = sig;
         renderAiMemory(d.ai_memory, true);
       }
+      renderUabqLiveDiagnostics(d.ai_memory);
     } else if (latestAiMemory !== null) {
       clearAiMemoryView(false);
+      renderUabqLiveDiagnostics(null);
+    } else {
+      renderUabqLiveDiagnostics(null);
     }
 
     syncControls();
@@ -1497,6 +1629,7 @@ async function pollStatus() {
     if (epoch === statusEpoch) {
       connected = false;
       Workbench.disconnect();
+      renderUabqLiveDiagnostics(null);
       window.ReadyReview?.render(null);
       syncPacketTask(null);
       const dot = byId("statusDot");
@@ -1519,35 +1652,6 @@ window.addEventListener("resize", () => {
   const roiDlg = byId("roiEditorDialog");
   if (roiDlg && roiDlg.open && activeMainTab === "calibration") _updateRoiStageAspect();
 });
-
-const quickOpInput = byId("quickOperator");
-if (quickOpInput) {
-  quickOpInput.addEventListener("input", ev => {
-    const query = ev.target.value.trim().toLowerCase();
-    const results = byId("quickMatches");
-    if (!results) return;
-    results.replaceChildren();
-    if (!query) return;
-    const matches = allOperators.filter(op =>
-      [op.name, ...(op.core_covenants || [])].some(x => x.toLowerCase().includes(query))
-    ).slice(0, 8);
-    if (!matches.length) results.textContent = "未找到干员";
-    for (const op of matches) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn-sm";
-      button.textContent = "+ " + op.name;
-      button.onclick = () => {
-        if (!presetDraft.reserve_ops.includes(op.name)) toggleReserveOp(op.name);
-        if (!presetDraft.reserve_ops.includes(op.name)) return;
-        if (presetBrushOp !== op.name || presetBrushSource !== "reserve") setPresetBrush(op.name, "reserve");
-        quickOpInput.value = "";
-        results.replaceChildren();
-      };
-      results.appendChild(button);
-    }
-  });
-}
 
 let statusPollTick = 0;
 

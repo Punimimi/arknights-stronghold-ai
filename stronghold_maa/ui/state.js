@@ -7,6 +7,7 @@ const ALPHAARK_BLOODWOLF_ID = "alphaark_bloodwolf";
 const UNIFIED_METAV3_ID = "unified_metav3";
 const RAIN_ID = "alphaark_rain_hs5";
 const ALPHAARK_V040_ID = "alphaark_v040";
+const ALPHAARK_R4GAIN_ID = "alphaark_r4gain";
 const RAIN_TITLE = "AlphaArk · 幻雨之秋 · 999 层";
 const UNIFIED_CARRY_ID = "unified_metav3_carry";
 const ALPHAARK_CARRY_V2_ID = "alphaark_carry_v2";
@@ -21,6 +22,12 @@ const COMMUNITY_NATIVE_META = new Map([
     name: "AlphaArk · v0.4.0（经济与叠层摆位）",
     tag: "AlphaArk · v0.4.0",
     note: "经济 v0.4.0 · 摆位 v0.3.0 · 按对局切换层数表",
+    bands: [],
+  }],
+  [ALPHAARK_R4GAIN_ID, {
+    name: "AlphaArk · 幻雨之秋 · 0.4.0 R4gain",
+    tag: "幻雨之秋 · R4gain",
+    note: "独立经济权重 R4gain + 官方 0.4.0 摆位 · 单人/联机通用",
     bands: [],
   }],
   [ALPHAARK_COND_V031_ID, {
@@ -130,15 +137,15 @@ const DECISION_MODE_META = {
     label: "AI 原始决策",
     optionText: "AI 原始决策（纯模型 · 仅校验）",
     note: "按模型评分选择合法动作，识别不确定时暂停。",
-    detail: "模型决定选策、采购和站位。预设、阵营偏好和道具辅助不干预模型。",
+    detail: "模型自主决定选策、采购和站位，阵营偏好与规则辅助不干预模型。",
   },
   assisted: {
     id: "assisted",
     badge: "规则辅助",
     label: "规则辅助模式",
     optionText: "规则辅助模式（保留规则与偏好）",
-    note: "允许预设、阵营偏好和辅助规则调整模型动作。",
-    detail: "保留原有规则护栏、伊桑动态抽卡、避开阵营、预设指导及偏好权重，适合需要人工定向干预的局内场景。",
+    note: "允许阵营偏好和辅助规则调整模型动作。",
+    detail: "保留原有规则护栏、伊桑动态抽卡、避开阵营及偏好权重，适合需要人工定向干预的局内场景。",
   },
 };
 
@@ -195,7 +202,7 @@ let lastLdAddress = "";
 let onlineLdAddresses = new Set();
 
 let activeMainTab = "main";
-let activeDockTab = "shadow";
+let activeDockTab = "logs";
 let latestShotTime = "";
 let capturePending = false;
 let brainZone = "solo"; // "solo" (单人模式) | "coop" (联机模式)
@@ -251,7 +258,6 @@ let manualPaused = false;
 let manualPauseConfirmed = false;
 let pauseSaving = false;
 let manualControlUnavailable = false;
-let manualControlIssue = "";
 let manualWritesPending = 0;
 let manualWriteQueue = Promise.resolve();
 let lastTaskStatus = "idle";

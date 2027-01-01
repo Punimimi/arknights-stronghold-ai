@@ -16,7 +16,21 @@ fn load_standard(
         let generator = Box::leak(Box::new(GenRs::load(placement)?));
         return Ok((Shared::load(Some(econ)), generator, None));
     }
-    let (mode, table, buffs) = if cfg.coop {
+    let (mode, table) = simulation_data(cfg.coop);
+    prepfin::setup(econ, placement, placement, table);
+    let sh = Shared::load_mode(Some(econ), mode);
+    let net = sh.attn.as_ref().ok_or("missing network")?;
+    if !net.has_swap() || !net.has_lay() {
+        return Err("0.4.0 requires swap and layer-plan inputs".into());
+    }
+    let missing = prepfin::missing(net.has_swap(), net.has_lay());
+    if !missing.is_empty() { return Err(missing.join(", ")); }
+    let generation = teach::GenCfg::from_env().ok_or("missing placement model")?;
+    Ok((sh, aa::gen::rs().ok_or("missing generator")?, Some(Preparation { generation, coop: cfg.coop })))
+}
+
+fn simulation_data(coop: bool) -> (&'static str, &'static str) {
+    let (mode, table, buffs) = if coop {
         ("mode_multi_abyss", "layer-table-coop-v0.4.0.json", "enemy_buffs_multi_abyss.json")
     } else {
         ("mode_single_20", "layer-table-solo-v0.4.0.json", "enemy_buffs_single20.json")
@@ -29,16 +43,7 @@ fn load_standard(
     ] {
         std::env::set_var(k, v);
     }
-    prepfin::setup(econ, placement, placement, table);
-    let sh = Shared::load_mode(Some(econ), mode);
-    let net = sh.attn.as_ref().ok_or("missing network")?;
-    if !net.has_swap() || !net.has_lay() {
-        return Err("0.4.0 requires swap and layer-plan inputs".into());
-    }
-    let missing = prepfin::missing(net.has_swap(), net.has_lay());
-    if !missing.is_empty() { return Err(missing.join(", ")); }
-    let generation = teach::GenCfg::from_env().ok_or("missing placement model")?;
-    Ok((sh, aa::gen::rs().ok_or("missing generator")?, Some(Preparation { generation, coop: cfg.coop })))
+    (mode, table)
 }
 
 fn prep_stats(q: &Value) -> St {
@@ -86,7 +91,8 @@ fn observed_pool(g: &mut Game, q: &Value) {
 
 impl Engine {
     fn prepare_observation(&self, q: &Value, g: &mut Game) -> Result<()> {
-        if self.gen.has_ways() { observed_wave(g, q); }
+        if self.gen.is_none_or(|gen| gen.has_ways()) { observed_wave(g, q); }
+        live_modifiers(g, q);
         let Some(prep) = &self.prep else { return Ok(()) };
         aa::econ::team::set(None);
         observed_pool(g, q);
@@ -153,7 +159,11 @@ impl Engine {
                 }
                 ask["mates"] = json!(team);
             }
-            aa::prepjson::search(self.sh, &prep.generation, g, &ask, &result.placed)
+            if g.boss_wave.is_some() && !prep.coop {
+                solo_search(self.sh, g, &ask, None).unwrap_or_else(|error| json!({"error":error}))
+            } else {
+                aa::prepjson::search(self.sh, &prep.generation, g, &ask, &result.placed)
+            }
         } else { Value::Null };
         // Return only the final board, including any successful trial and search.
         let plan = aa::layout::board_plan(g);

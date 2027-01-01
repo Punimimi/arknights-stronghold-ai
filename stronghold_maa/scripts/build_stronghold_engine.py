@@ -46,6 +46,141 @@ def replace(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
+def search_features(name: str, text: str) -> str:
+    """Patch the pinned standard crate only. No mutable global request settings."""
+    if name == "teach.rs":
+        # Enemy IDs drive spawn multipliers. Player effects alone would never change enemy stats.
+        text = replace(text, "pub fn real_effect_list(r: i64) -> Option<&'static [String]> {", """
+pub type LiveBuffs = Option<(i64, std::sync::Arc<[String]>)>;
+thread_local! { static LIVE: std::cell::RefCell<LiveBuffs> = const { std::cell::RefCell::new(None) }; }
+pub fn live_buffs() -> LiveBuffs { LIVE.with(|x| x.borrow().clone()) }
+pub struct BuffScope(LiveBuffs);
+impl BuffScope {
+    pub fn enter(value: LiveBuffs) -> Self { Self(LIVE.with(|x| x.replace(value))) }
+}
+impl Drop for BuffScope {
+    fn drop(&mut self) { LIVE.with(|x| x.replace(self.0.take())); }
+}
+pub fn real_effect_list(r: i64) -> Option<std::sync::Arc<[String]>> {
+    if let Some((round, list)) = live_buffs() { if round == r { return Some(list); } }""")
+        text = replace(text, "map(|(_, l)| l.as_slice()).unwrap_or_default())",
+                       "map(|(_, l)| l.as_slice()).unwrap_or_default().into())")
+        text = replace(text, "product(effs, list, key)", "product(effs, &list, key)")
+        text = replace(text, "motion(effs, list, key)", "motion(effs, &list, key)")
+        text = replace(text, "for id in list {\n        for b in listed_effect", "for id in list.iter() {\n        for b in listed_effect")
+    if name.endswith("/ekits.rs"):
+        text = replace(text, "product(effs, list, key)", "product(effs, &list, key)")
+    if name == "sim/spawns.rs":
+        text = replace(text, "write_back(effects, ids, key", "write_back(effects, &ids, key")
+    if name == "prepsearch.rs":
+        text = replace(text, "let (w, out) = (w.clone(), out.clone());",
+                       "let (w, out) = (w.clone(), out.clone()); let buffs = teach::live_buffs();")
+        text = replace(text, "let _view = crate::diy::ViewGuard::new();",
+                       "let _view = crate::diy::ViewGuard::new(); let _buffs = teach::BuffScope::enter(buffs);")
+    if name == "layout.rs":
+        text = replace(text, "pub lp: f64, pub layers:", "pub lp: f64, pub leaks: f64, pub layers:")
+        text = replace(text, "pub lp: Vec<f64>, pub layers:", "pub lp: Vec<f64>, pub leaks: Vec<f64>, pub layers:")
+        text = replace(text, "lp: vec![], layers:", "lp: vec![], leaks: vec![], layers:")
+        text = replace(text, "lp: row[0], layers:", "lp: row[0], leaks: row[1], layers:")
+        text = replace(text, "self.lp.push(f.lp);", "self.lp.push(f.lp); self.leaks.push(f.leaks);")
+        text = replace(text, "self.lp.clear();", "self.lp.clear(); self.leaks.clear();")
+        return replace(text, "        let mut spec = teach::live_normal_opts", """
+        if gb.boss_wave.is_some() && gb.wave.is_none() {
+            // The actual single-seat Battle, including shared HP, leaks and overtime.
+            gb.seed = seed;
+            let hidden = gb.round == 15;
+            let mut life = lp;
+            let out = teach::run_final(&mut gb, sim, hidden, &mut life);
+            let share = 1.0 - out.pool.0 / out.pool.1.max(1.0);
+            let loss = if out.victory { 0.0 } else { 1.0 };
+            let row = crate::coop::res_row(self.g.d, &out.pp);
+            let value = 4.0 * (1.0 - loss) + share - 0.0001 * out.elapsed_real;
+            return Fought { v: value, lp: loss, leaks: row[1], layers: row[2] + self.pos, g: gb, pp: out.pp };
+        }
+        let mut spec = teach::live_normal_opts""")
+    if name == "search.rs":
+        text = replace(text, "pub struct Crew<'a> {", """pub struct Crew<'a> {
+    pub initial: Option<&'a [Plan]>, pub objective: &'a crate::genobj::ObjCfg, pub margin: f64,
+""")
+        text = replace(text, "pub fn fight_some(g:", "pub fn fight_some(o: &crate::genobj::ObjCfg, g:")
+        old = "let (o, wave, sim) = (worth(), teach::normal_wave(g.d, &g.setup, g.round), crate::env::sim_ctx());"
+        text = text.replace(old, "let (wave, sim) = (teach::prep_wave(g).0, crate::env::sim_ctx());", 1)
+        text = replace(text, old, """let o = crew.map(|c| c.objective.clone()).unwrap_or_else(worth);
+    let initial = crew.and_then(|c| c.initial);
+    let margin = if g.wave.is_none() { 0.005 } else { crew.map_or(1e-9, |c| c.margin) };
+    let (wave, sim) = (teach::prep_wave(g).0, crate::env::sim_ctx());""")
+        text = replace(text, "if g.wave.is_none() ||", "if (g.wave.is_none() && g.boss_wave.is_none()) ||")
+        text = replace(text, "let floor = planned(&base, &start, &wave);",
+                       "let floor = if initial.is_some() || g.wave.is_none() { None } else { planned(&base, &start, &wave) };")
+        text = replace(text, "for pl in teach::gen_samples(&mut base.clone(), (c.changes / 3).max(1)) {",
+                       """let batch = match initial {
+                Some(rows) => rows.to_vec(),
+                None => teach::gen_samples(&mut base.clone(), (c.changes / 3).max(1)),
+            };
+            for pl in batch {""")
+        text = replace(text, "while cs.len() < c.changes", "let initial_count = cs.len(); while cs.len() < c.changes")
+        text = replace(text, "while cs.len() < c.changes", "while cs.len() < c.changes + if initial.is_some() { initial_count } else { 0 }")
+        text = replace(text, "for l in cs { if mean(&l.layers) >= floor_l", """for l in cs {
+            let loss = mean(&l.lp);
+            let tolerance = if lp <= 5.0 || g.wave.is_none() || o.wl < 1.0 { 0.0 }
+                else if o.wl > 2.0 { 0.5 } else { 0.25 };
+            if (initial.is_some() || g.wave.is_none()) && (loss > mean(&best.lp) + tolerance
+                || loss > lp01.0 + tolerance || (mean(&best.lp) == 0.0 && loss > 0.0)) { continue; }
+            if mean(&l.layers) >= floor_l""")
+        text = replace(text, "unwrap_or(mean(&best.v)) + 1e-9", "unwrap_or(mean(&best.v) + margin) + 1e-9")
+        text = replace(text, "let mut pick: Option<Lay> = None;", """let mut pick: Option<Lay> = None;
+        let win = |l: &Lay| l.lp.iter().filter(|x| **x == 0.0).count() as f64 / l.lp.len().max(1) as f64;
+        if rd == 0 { baseline_win = win(&best); }""")
+        text = replace(text, "let (mut gain,", "let mut baseline_win = 0.0; let (mut gain,")
+        text = replace(text, "let mut un = Value::Null;", """let confirmed = !best.lp.is_empty();
+    let final_win = best.lp.iter().filter(|x| **x == 0.0).count() as f64 / best.lp.len().max(1) as f64;
+    let mut un = Value::Null;""")
+        text = replace(text, "if !un.is_null()", """if confirmed { rec["win"] = json!([r3(baseline_win), r3(final_win)]); }
+    if !un.is_null()""")
+        # Keep counted leaks independent from capped LP and from the separate unite stage.
+        text = text.replace("[f64; 4]", "[f64; 5]")
+        text = replace(text, "r[2], through]);", "r[2], through, f.leaks]);")
+        text = replace(text, "l.v.push(y[0]);", "l.v.push(y[0]); l.leaks.push(y[4]);")
+        text = replace(text, "let mut baseline_win", "let mut base_leaks = 0.0; let mut baseline_win")
+        text = replace(text, "baseline_win = win(&best);", "baseline_win = win(&best); base_leaks = mean(&best.leaks);")
+        text = replace(text, "let final_win =", "let final_leaks = mean(&best.leaks); let final_win =")
+        text = replace(text, 'if confirmed { rec["win"]', '''if confirmed { rec["leaks"] = json!([r3(base_leaks), r3(final_leaks)]); rec["win"]''')
+    if name == "prepsearch.rs":
+        text = replace(text, "Vec<Vec<Option<[f64; 4]>>>", "Vec<Vec<Option<[f64; 5]>>>")
+        text = replace(text, "    let st = Arc::new(prepjson::state(g));", """    normal_seeded(sh, g, c, un, a, None, "balanced")
+}
+
+pub fn normal_seeded(sh: &'static Shared, g: &mut Game, c: &search::Cfg, un: Option<&search::Unite>,
+                     a: &Ask, initial: Option<&[Plan]>, preference: &str) -> Option<Value> {
+    let mut objective = worth();
+    let margin = match preference {
+        "combat" => { objective.wl = 0.35; objective.wf = 0.1; objective.step = 2.0; 0.05 }
+        "stack" => { objective.wl = 3.0; objective.wf = 1.5; 0.10 }
+        _ => if initial.is_some() { 0.08 } else { 0.0 },
+    };
+    let st = Arc::new(prepjson::state(g));""")
+        text = replace(text, "let r = spread(plans.len()", "let obj = objective.clone(); let r = spread(plans.len()")
+        text = replace(text, "search::fight_some(&g", "search::fight_some(&obj, &g")
+        text = replace(text, "Crew { fights:", "Crew { initial, objective: &objective, margin, fights:")
+        text = replace(text, "    let t0 = std::time::Instant::now();", """    leader_seeded(sh, Some(gc), g, c, a, &[])
+}
+
+pub fn leader_seeded(sh: &'static Shared, gc: Option<&GenCfg>, g: &mut Game, c: &leader::Cfg,
+                     a: &Ask, initial: &[Plan]) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();""")
+        text = replace(text, "teach::gen_pick(&mut m, gc)", 'teach::gen_pick(&mut m, gc.ok_or("invalid teammate layout")?)')
+        text = replace(text, "chain(teach::gen_samples(&mut g.clone(), c.layouts))",
+                       "chain(initial.iter().cloned()).chain(gc.into_iter().flat_map(|_| teach::gen_samples(&mut g.clone(), c.layouts)))")
+        text = replace(text, "let keep = g.round == sh.d.boss_round();", "let keep = g.round == sh.d.boss_round() && (gc.is_some() || g.lp > 5.0);")
+        text = replace(text, "avg(v, 0) + pos[i] / 100.0", """if gc.is_none() {
+        4.0 * avg(v, 1) + avg(v, 2) + if keep { 0.001 * lay(v, i).min(100.0) } else { 0.0 }
+    } else { avg(v, 0) + pos[i] / 100.0 }""")
+        text = replace(text, "&& val(&v2[i], ix[i]) >", """&& (gc.is_some() || avg(&v2[i], 1) >= avg(&v2[0], 1))
+        && val(&v2[i], ix[i]) >""")
+        text = replace(text, "val(&v2[pick], ix[pick]) + 1e-9", "val(&v2[pick], ix[pick]) + if gc.is_none() && pick == 0 { 0.005 } else { 1e-9 }")
+    return text
+
+
 def features(name: str, text: str) -> str:
     # 标准网、双网、幻雨与血狼共用特征构造。开关进程内只写一次。
     # 模型目录是每个工作进程的固定工作目录，不把构建机路径编进发行版。
@@ -164,6 +299,17 @@ def adapter(arch: str) -> str:
             body = replace(body, f"let {key} = flag(", f"let {key} = !self.classic && flag(")
         body = replace(body, "if !leader && incoming.is_none() && !valid_indices.is_empty()",
                        "if !self.classic && !leader && incoming.is_none() && !valid_indices.is_empty()")
+        body = replace(body, "gen: &'static GenRs,", "gen: Option<&'static GenRs>,")
+        body = replace(body, "        let mut names = HashMap::new();", """        Self::from_tables(cfg, sh, Some(gen), prep, classic)
+    }
+    fn from_tables(cfg: &super::Profile, sh: &'static Shared, gen: Option<&'static GenRs>,
+                   prep: Option<Preparation>, classic: bool) -> Result<Self> {
+        let mut names = HashMap::new();""")
+        body = replace(body, "if prep.is_some() { None }", "if prep.is_some() || gen.is_none() { None }")
+        body = body.replace("self.gen.", 'self.gen.ok_or("no generator")?.').replace(
+            ".heads(&self.gen,", '.heads(self.gen.ok_or("no generator")?,')
+        body = replace(body, "let _clear = ViewGuard::new();", "let _clear = ViewGuard::new(); let _buffs = buff_scope(q);")
+        body += '\ninclude!("candidate_search.rs");\n'
         # 延迟领取的晋升牌不能占用真实商店的槽位。
         body = replace(body, 'let promo = flag(&q["promo"]);',
                        'let promo = flag(&q["promo"]);\n        let waiting_offer = self.offer_lock && !promo && flag(&q["waiting_offer"]);\n'
@@ -181,6 +327,10 @@ def adapter(arch: str) -> str:
         .map_err(|_| "配置重复")?;
     if cfg.feature_layer_cap == 999 { std::env::set_var("ECON_LAYER_FULL", "1"); }
     if cfg.offer_lock { std::env::set_var("SH_OFFER_LOCK", "1"); }
+    Ok(())
+}
+pub(super) fn open(cfg: &super::Profile) -> Result<super::Brain> {
+    configure(cfg)?;
     let engine = Engine::new(cfg)?;
 """
     else:
@@ -205,9 +355,10 @@ def adapter(arch: str) -> str:
     if arch != "ops15":
         cfg = main[main.index("    for (k, v) in ["):main.index("    let engine = Engine::new(")]
         config = cfg + config
+    entry = "fn configure(cfg: &super::Profile) -> Result<()>" if arch == "standard" else "pub(super) fn open(cfg: &super::Profile) -> Result<super::Brain>"
     return body.rstrip() + """
 
-pub(super) fn open(cfg: &super::Profile) -> Result<super::Brain> {
+""" + entry + """ {
 """ + config + """    Ok(Box::new(move |q| engine.request(q)))
 }
 """
@@ -282,13 +433,13 @@ def prepare(work: Path, archives: dict[str, Path]) -> None:
                     data = z.read(member)
                     if rel.endswith(".rs"):
                         text = offline_only(rel, data.decode("utf-8").replace("\r\n", "\n"))
-                        data = (features(rel, text) if arch == "standard" else text).encode()
+                        data = (search_features(rel, features(rel, text)) if arch == "standard" else text).encode()
                     emit(lib / "src" / rel, data)
             manifest = z.read("engine/Cargo.toml").decode().split("[profile.release]")[0]
             manifest = manifest.split("[patch.crates-io]")[0]
             emit(lib / "Cargo.toml", manifest.replace('name = "stronghold_rs"', f'name = "engine_{arch}"'))
         emit(work / "src" / f"{arch}.rs", adapter(arch))
-    for name in ("stronghold_engine_cpu.rs", "engine_profiles.json", "sbp.rs", "prepfin_bridge.rs"):
+    for name in ("stronghold_engine_cpu.rs", "engine_profiles.json", "sbp.rs", "prepfin_bridge.rs", "candidate_search.rs"):
         emit(work / "src" / name, (SRC / name).read_text("utf-8"))
     deps = "".join(f'engine_{key} = {{ path = "crates/{key}" }}\n' for key in INPUTS)
     emit(work / "Cargo.toml", """[package]

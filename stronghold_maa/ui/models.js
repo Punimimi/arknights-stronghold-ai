@@ -212,10 +212,15 @@ function loadCoopUiPrefs(saved) {
       manualLockStrategy = parsed.manualLockStrategy && Boolean(preferredManualStrategy);
     }
     syncLockStrategyUI();
+    const normalizeSavedModelId = id => {
+      const s = String(id || "").trim();
+      return s === "uabq_gf_v07_exp" ? "uabq_gf_split" : s;
+    };
     const nextBuckets = {};
     if (parsed.coopCustomFallbacks && typeof parsed.coopCustomFallbacks === "object" && !Array.isArray(parsed.coopCustomFallbacks)) {
       Object.entries(parsed.coopCustomFallbacks).forEach(([k, arr]) => {
-        const key = String(k || "").trim();
+        const rawKey = String(k || "").trim();
+        const key = normalizeSavedModelId(rawKey);
         if (!key || !Array.isArray(arr)) return;
         const clean = [];
         const seen = new Set();
@@ -226,7 +231,7 @@ function loadCoopUiPrefs(saved) {
             clean.push(sid);
           }
         });
-        if (clean.length) nextBuckets[key] = clean;
+        if (clean.length && (!nextBuckets[key] || rawKey === key)) nextBuckets[key] = clean;
       });
     }
     coopCustomFallbacks = nextBuckets;
@@ -235,7 +240,7 @@ function loadCoopUiPrefs(saved) {
       ? [parsed.lastCoopModelId, parsed.lastSoloModelId]
       : [parsed.lastSoloModelId, parsed.lastCoopModelId];
     const ids = [parsed.lastModelId, ...legacy]
-      .filter(id => typeof id === "string" && id.trim()).map(id => id.trim());
+      .filter(id => typeof id === "string" && id.trim()).map(normalizeSavedModelId);
     if (ids.length) lastModelId = ids.find(isValidModelId) || ids[0];
   } catch (_e) {
     // 忽略损坏的本地持久化内容
@@ -260,8 +265,8 @@ function renderTaskModel() {
   const live = cfg && cfg.mode !== "check";
   summary.hidden = !live;
   const title = byId("decisionTitle");
-  const label = live ? "下次启动设置" : "对局设置";
-  if (title.textContent !== label) title.textContent = label;
+  const label = live ? "下次开局" : "开局策略";
+  if (title && title.textContent !== label) title.textContent = label;
   if (!live) return;
   const current = availableModels.find(m => m.id === cfg.model_path);
   const engine = [...byId("selBrain").options].find(o => o.value === cfg.brain);
@@ -603,21 +608,6 @@ function syncDecisionModeUI() {
     }
   }
 
-  const presetNotice = byId("presetAssistNotice");
-  if (presetNotice) {
-    if (isRawModel) {
-      presetNotice.hidden = false;
-      presetNotice.textContent = "AI 原始决策下可编辑和保存预设。切到规则辅助或规则脚本后，预设才会影响买牌和摆阵。";
-      presetNotice.className = "assist-banner is-info";
-    } else if (isAlpha) {
-      presetNotice.hidden = false;
-      presetNotice.textContent = "AlphaArk 使用独立策略。你仍可编辑并保存预设供其他模式使用。";
-      presetNotice.className = "assist-banner is-warn";
-    } else {
-      presetNotice.hidden = true;
-    }
-  }
-
   const manualNote = byId("manualModeNote");
   if (manualNote) {
     if (isRawModel) {
@@ -799,6 +789,7 @@ function alphaArkEngineStatus(id) {
 
 function modelVersionSummary(entry) {
   const meta = entry?.alphaark;
+  if (meta?.model_meta?.summary) return String(meta.model_meta.summary);
   const versions = [
     ["经济决策", meta?.economy_version],
     ["摆位", meta?.placement_version],
@@ -846,25 +837,21 @@ function renderAlphaArkInlineCard() {
 
   if (entry?.bundled) {
     titleEl.textContent = entry.display_name;
-    metaEl.textContent = entry.desc || modelVersionSummary(entry);
+    const verSummary = modelVersionSummary(entry);
+    metaEl.textContent = (verSummary && verSummary !== "模型版本未上报")
+      ? (entry.desc ? `${verSummary} · ${entry.desc}` : verSummary)
+      : (entry.desc || verSummary);
   }
-  const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
-  document.body.classList.toggle("alphaark-conflict", presetConflict);
+  document.body.classList.remove("alphaark-conflict");
   const { available: engineReady, error: engineErr } = alphaArkEngineStatus(curId);
   const warns = [];
   if (!engineReady) {
     warns.push(`引擎不可用：${engineErr || "未检测到 AlphaArk 运行时或权重"}`);
   }
-  if (presetConflict) {
-    warns.push(`当前已启用预设阵容「${activePresetLive.name || "当前预设"}」：AlphaArk 不支持与预设阵容混用，请先关闭预设再启动。`);
-  }
   if (stateEl) {
     if (!engineReady) {
       stateEl.textContent = "不可用";
       stateEl.style.color = "var(--danger)";
-    } else if (presetConflict) {
-      stateEl.textContent = "与预设冲突";
-      stateEl.style.color = "var(--amber)";
     } else {
       stateEl.textContent = "已就绪";
       stateEl.style.color = "var(--ok)";
@@ -1057,13 +1044,10 @@ function renderSelectedModelInfo() {
       || (selVal === ALPHAARK_CARRY_V23_ID && ALPHAARK_CARRY_V23_DISPLAY_NAME)
       || (isUni ? (isCarry ? UNIFIED_CARRY_DISPLAY_NAME : UNIFIED_METAV3_DISPLAY_NAME) : (isCarryV2 ? ALPHAARK_CARRY_V2_DISPLAY_NAME : (isBw ? ALPHAARK_BLOODWOLF_DISPLAY_NAME : (isStable ? ALPHAARK_STABLE_DISPLAY_NAME : ALPHAARK_DISPLAY_NAME))));
     const { available: engineReady, error: engineErr } = alphaArkEngineStatus(selVal);
-    const presetConflict = Boolean(presetsState && presetsState.enabled && activePresetLive);
     const modeTag = "单人/联机通用";
     const stLine = !engineReady
       ? `<div class="model-info-status is-danger">● 引擎不可用：${escHtml(engineErr || "请检查安装状态")}</div>`
-      : (presetConflict
-        ? `<div class="model-info-status is-amber">● 当前已启用预设阵容，请先关闭预设再启动 AlphaArk</div>`
-        : `<div class="model-info-status is-ok">● ${brainZone === "coop" ? "联机低延时 + 6选项动态选奖 + 禁误进单人" : "单人 20 难默认三选一与正常时序"}，支持画面自检与演练预览</div>`);
+      : `<div class="model-info-status is-ok">● ${brainZone === "coop" ? "联机低延时 + 6选项动态选奖 + 禁误进单人" : "单人 20 难默认三选一与正常时序"}，支持画面自检与演练预览</div>`;
     const lockActive = isStrategyLockActive();
     const curStratId = String(byId("selStrategy")?.value || "").trim();
     const fixed = fixedOpenings[selVal];
@@ -1310,9 +1294,6 @@ function validateAlphaArkStart(brainCfg) {
   }
   if (String((brainCfg && brainCfg.focus_faction) || "").trim()) {
     return "AlphaArk 不支持指定目标阵营参数，请清空后再启动。";
-  }
-  if (presetsState && presetsState.enabled && activePresetLive) {
-    return `AlphaArk 不支持与自定义预设阵容混用，请先关闭预设「${activePresetLive.name || "当前预设"}」后再启动。`;
   }
   const { available: ready, error: err } = alphaArkEngineStatus(mp);
   if (!ready) {

@@ -20,6 +20,7 @@ ALPHAARK_CARRY_V4_AMIYA_ID = "alphaark_carry_v4_amiya"
 ALPHAARK_CARRY_V4_BONUS_ID = "alphaark_carry_v4_bonus"
 METAV3_SPLIT_D2_ID = "metav3_split_d2"
 RAIN_ID = "alphaark_rain_hs5"
+ALPHAARK_R4GAIN_ID = "alphaark_r4gain"
 ALPHAARK_V040_ID = "alphaark_v040"
 ALPHAARK_COND_V031_ID = "alphaark_cond_v031"
 SIRACUSA_V23_ID = "siracusa_v23"
@@ -109,6 +110,7 @@ _PROFILES = (
     NativeProfile(ALPHAARK_CARRY_V4_BONUS_ID, "AlphaArk V4 · 复奏特化 S54 IT24", 4),
     NativeProfile(ALPHAARK_V040_ID, "AlphaArk · v0.4.0（经济与叠层摆位）", 0),
     NativeProfile(RAIN_ID, "AlphaArk · 幻雨之秋 · 高叠层 999（hs-iter5）", 5),
+    NativeProfile(ALPHAARK_R4GAIN_ID, "AlphaArk · 幻雨之秋 · 0.4.0 R4gain", 5),
     NativeProfile(ALPHAARK_COND_V031_ID, "AlphaArk · 通用条件模型 v0.3.1-cond（单人/联机通用）", 5),
     NativeProfile(SIRACUSA_V23_ID, "Siracusa AI · 叙拉古 V23（铃兰）", 5),
     NativeProfile(VICTORIA_V1_ID, "Siracusa AI · 维多利亚 V1（变形者集群）", 5),
@@ -118,11 +120,12 @@ NATIVE_PROFILES = {p.id: p for p in _PROFILES}
 # Extra policies are shipped as application code by a specific build. A model
 # file, a downloaded manifest or a user-provided path cannot register one.
 try:
-    from ._bundled_policy import POLICIES as BUNDLED_POLICIES
+    from ._bundled_policy import POLICIES as BUNDLED_POLICIES, POLICY_ALIASES as BUNDLED_POLICY_ALIASES
 except ModuleNotFoundError as exc:
     if exc.name != __package__ + "._bundled_policy":
         raise
     BUNDLED_POLICIES = {}
+    BUNDLED_POLICY_ALIASES = {}
 NATIVE_IDS = (*NATIVE_PROFILES, *BUNDLED_POLICIES)
 UNIVERSAL_ALPHAARK_IDS = tuple(p.id for p in _PROFILES if p.selectable)
 WEIGHT_COMPAT_IDS = frozenset(UNIVERSAL_ALPHAARK_IDS) | DELISTED_040
@@ -135,10 +138,24 @@ RETIRED_PACKAGE_IDS = frozenset({
 })
 
 
+def normalize_model_id(raw: object) -> str:
+    """Resolve deprecated bundled aliases (e.g. uabq_gf_v07_exp -> uabq_gf_split)."""
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    low = txt.lower()
+    if low in BUNDLED_POLICY_ALIASES:
+        return BUNDLED_POLICY_ALIASES[low]
+    return txt
+
+
 def native_intent(raw: object) -> bool:
     """Recognize malformed native IDs too, so they cannot fall through to ONNX."""
     for part in str(raw or "").strip().lower().replace("\\", "/").split("/"):
-        if part.partition(":")[0] in NATIVE_IDS or part.removesuffix(".onnx") in NATIVE_IDS:
+        head = part.partition(":")[0]
+        stem = part.removesuffix(".onnx")
+        if (head in NATIVE_IDS or stem in NATIVE_IDS
+                or head in BUNDLED_POLICY_ALIASES or stem in BUNDLED_POLICY_ALIASES):
             return True
     return False
 

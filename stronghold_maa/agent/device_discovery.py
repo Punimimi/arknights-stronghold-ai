@@ -4,7 +4,6 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -15,51 +14,6 @@ from .runtime import debug_dir
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TOOLKIT_INITED = False
-
-
-def pc_window_minimized(hwnd: int) -> bool:
-    """只读判断目标 Win32 窗口当前是否处于最小化状态。"""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        is_iconic = user32.IsIconic
-        is_iconic.argtypes = (wintypes.HWND,)
-        is_iconic.restype = wintypes.BOOL
-        return bool(is_iconic(int(hwnd)))
-    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
-        return False
-
-
-def pc_window_denies_input(hwnd: int) -> bool:
-    """只做只读窗口查询。明确拒绝访问才拦截，超时或未知结果交给原连接流程。"""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        send = user32.SendMessageTimeoutW
-        send.argtypes = (
-            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
-            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
-        )
-        send.restype = wintypes.LPARAM
-        result = ctypes.c_size_t()
-        # WM_NULL 会被提权窗口接受，不能用它判断能否交互。这里不移动鼠标、不按键。
-        for query in (0x0129, 0x0084):  # WM_QUERYUISTATE / WM_NCHITTEST
-            ctypes.set_last_error(0)
-            if send(hwnd, query, 0, 0, 0x0002, 200, ctypes.byref(result)):
-                return False
-            if ctypes.get_last_error() != 5:  # ERROR_ACCESS_DENIED
-                return False
-        return True
-    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
-        return False
 
 
 def _is_maa_root_writable(root: Path, *, need_config_write: bool = False) -> bool:

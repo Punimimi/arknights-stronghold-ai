@@ -744,9 +744,15 @@ def adjust_siracusa_front(
                 steps.append(0)
                 continue
             picked_idx = next(
-                idx for idx, item in enumerate(found)
-                if item is not None and item[0] >= front_share * top
+                (
+                    idx for idx, item in enumerate(found)
+                    if item is not None and item[0] >= front_share * top
+                ),
+                None,
             )
+            if picked_idx is None:
+                steps.append(0)
+                continue
             cur = found[picked_idx][2]
             steps.append(picked_idx + 1)
 

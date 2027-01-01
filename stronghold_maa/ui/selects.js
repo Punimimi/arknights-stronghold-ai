@@ -10,7 +10,7 @@ function closeAllCustomSelects(exceptWrap = null) {
     w.classList.remove("open", "drop-up");
     const trg = w.querySelector(".cselect-trigger");
     if (trg) trg.setAttribute("aria-expanded", "false");
-    const card = w.closest(".card, .preset-bar, .preset-board-panel");
+    const card = w.closest(".card, .wb-drawer-card");
     if (card) card.classList.remove("has-open-select");
   });
 }
@@ -75,7 +75,7 @@ function enhanceSelect(sel) {
   if (!sel || sel._cselect) return;
   const wrap = document.createElement("div");
   const isInline = (sel.style && sel.style.width === "auto") || sel.classList.contains("sel-inline");
-  const isCompact = isInline || Boolean(sel.closest(".ed-field, .preset-bar, .preset-board-panel"));
+  const isCompact = isInline || Boolean(sel.closest(".ed-field, .wb-opening-grid, .wb-engine-model-row"));
   wrap.className = "cselect" + (isInline ? " cselect-inline" : "") + (isCompact ? " cselect-compact" : "");
   if (sel.id) wrap.dataset.for = sel.id;
 
@@ -165,7 +165,7 @@ function enhanceSelect(sel) {
       syncCustomSelect(sel);
       wrap.classList.add("open");
       trigger.setAttribute("aria-expanded", "true");
-      const host = wrap.closest("#launchSettings, .decision-body, dialog, .roi-dlg-body");
+      const host = wrap.closest("#launchSettings, .wb-drawer-body, .wb-settings-content, .wb-opening-strip, dialog, .roi-dlg-body");
       const position = () => positionMenu(host);
       position();
       // 窄屏折叠、恢复桌面宽度或侧栏尺寸变化时，按可见空间重算，不保留隐藏时的零宽。
@@ -213,9 +213,6 @@ function enhanceAllSelects() {
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         closeAllCustomSelects();
-        if (activeMainTab === "preset" && presetBrushOp && typeof setPresetBrush === "function") {
-          setPresetBrush(null);
-        }
       }
     });
   }
@@ -224,23 +221,42 @@ function enhanceAllSelects() {
 // 主页保留日志和开局状态。切到工具页时不销毁未保存的草稿。
 const workspacePages = [
   ["main", "tabMain", "panelMain"],
-  ["preset", "tabPreset", "panelPreset"],
+  ["review", "tabLayoutReview", "panelLayoutReview"],
+  ["leaderboard", "tabLeaderboard", "panelLeaderboard"],
   ["calibration", "btnRoiEditor", "panelCalibration"],
   ["editor", "dtabEditor", "panelEditor"],
-  ["leaderboard", "tabLeaderboard", "panelLeaderboard"],
 ].filter(([, tab, panel]) => byId(tab) && byId(panel));
+
 const detailPages = [
+  ["logs", "dtabLogs", "dpaneLogs"],
   ["shadow", "dtabShadow", "dpaneShadow"],
   ["shot", "dtabShot", "dpaneShot"],
-  ["manual", "dtabManual", "dpaneManual"],
   ["advisor", "dtabAdvisor", "dpaneAdvisor"],
-  ["model", "dtabModel", "dpaneModel"],
-];
+  ["manual", "dtabManual", "dpaneManual"],
+].filter(([, tab, panel]) => byId(tab) && byId(panel));
+
+const strategyPages = [
+  ["bond", "stabBond", "spaneBond"],
+  ["engine", "stabEngine", "spaneEngine"],
+  ["auto", "stabAuto", "spaneAuto"],
+].filter(([, tab, panel]) => byId(tab) && byId(panel));
+
+const settingsCategories = [
+  ["secDevice", "cfgTabDevice", "secDevice"],
+  ["secPercept", "cfgTabPercept", "secPercept"],
+  ["secGpu", "cfgTabGpu", "secGpu"],
+  ["secModelLibrary", "dtabModel", "secModelLibrary"],
+  ["secMaintenance", "cfgTabMaint", "secMaintenance"],
+].filter(([, tab, panel]) => byId(tab) && byId(panel));
+
+let activeStrategyTab = "bond";
+let activeSettingsCat = "secDevice";
 
 function selectPage(pages, key, focusTab) {
   for (const [name, tid, pid] of pages) {
     const tab = byId(tid);
     const panel = byId(pid);
+    if (!tab || !panel) continue;
     const active = key === name;
     tab.setAttribute("aria-selected", String(active));
     tab.setAttribute("aria-controls", pid);
@@ -270,44 +286,101 @@ function reloadLeaderboardFrame() {
 }
 
 function switchMainTab(tabKey, focusTab = false, push = true) {
+  const prev = activeMainTab;
   const next = workspacePages.some(([key]) => key === tabKey) ? tabKey : "main";
-  const dock = byId("utilityDock");
-  if (dock.open) dock.close();
   if (push && activeMainTab !== next) {
     history.pushState(null, "", "#" + next);
   }
   activeMainTab = next;
   selectPage(workspacePages, next, focusTab);
-  document.querySelector(".skip-link").href = "#" + (next === "main" ? "mainContent" : workspacePages.find(([k]) => k === next)[2]);
+  const skip = document.querySelector(".skip-link");
+  if (skip) skip.href = "#" + (next === "main" ? "mainContent" : workspacePages.find(([k]) => k === next)[2]);
   window.scrollTo(0, 0);
-  if (next === "preset") renderPresetAll();
+  if (prev === "review" && next !== "review") window.LayoutReviewUI?.onTabDeactivated?.();
   if (next === "calibration") openRoiEditor();
-  if (next === "editor") renderEdAllVisual();
+  if (next === "editor" && typeof renderEdAllVisual === "function") renderEdAllVisual();
   if (next === "leaderboard") ensureLeaderboardLoaded();
-  updatePresetFloatTopBtn();
+  if (next === "review") window.LayoutReviewUI?.onTabActivated?.();
+  if (next === "main" && activeDockTab === "shot" && typeof openScreenshot === "function") openScreenshot();
   syncControls();
 }
 
 function switchDockTab(tabKey, focusTab = false) {
-  const next = detailPages.some(([key]) => key === tabKey) ? tabKey : "shadow";
-  const dock = byId("utilityDock");
-  if (next !== "shot") setAimEquip(false);
-  activeDockTab = next;
-  selectPage(detailPages, next, false);
-  if (!dock.open) {
-    dock.showModal();
-    focusTab = true;
+  if (tabKey === "model") {
+    openSettingsPanel("secModelLibrary");
+    return;
   }
-  if (focusTab) byId(detailPages.find(([k]) => k === next)[1]).focus({ preventScroll: true });
-  if (next === "shadow" && latestAiMemory) renderMatchDetails(latestAiMemory);
-  if (next === "shot") openScreenshot();
-  if (next === "model") refreshModelLibrary();
+  if (activeMainTab !== "main") switchMainTab("main", false, false);
+  const next = detailPages.some(([key]) => key === tabKey) ? tabKey : "logs";
+  if (next !== "shot" && typeof setAimEquip === "function") setAimEquip(false);
+  activeDockTab = next;
+  selectPage(detailPages, next, focusTab);
+  if (next === "shadow" && latestAiMemory && typeof renderMatchDetails === "function") renderMatchDetails(latestAiMemory);
+  if (next === "shot" && typeof openScreenshot === "function") openScreenshot();
+  requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+}
+
+function toggleOpeningBar(forceCollapse) {
+  const strip = byId("decisionSettings");
+  const btn = byId("btnToggleOpeningBar");
+  const lbl = byId("openingBarToggleLabel");
+  const focusBtn = byId("btnLogs");
+  const focusLbl = byId("logToggleLabel");
+  if (!strip) return;
+  const collapsed = typeof forceCollapse === "boolean"
+    ? forceCollapse
+    : !strip.classList.contains("is-collapsed");
+  strip.classList.toggle("is-collapsed", collapsed);
+  if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
+  if (lbl) lbl.textContent = collapsed ? "展开" : "收起";
+  if (focusBtn) focusBtn.setAttribute("aria-expanded", String(collapsed));
+  if (focusLbl) focusLbl.textContent = collapsed ? "恢复开局栏" : "专注日志";
+  requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+}
+
+function switchStrategyTab(tabKey, focusTab = false) {
+  const next = strategyPages.some(([key]) => key === tabKey) ? tabKey : "bond";
+  activeStrategyTab = next;
+  selectPage(strategyPages, next, focusTab);
+}
+
+function openStrategyDrawer(tabKey, focusId) {
+  const drawer = byId("strategyDrawer");
+  if (!drawer) return;
+  const desiredTab = tabKey || (typeof activePrefModel === "string" && activePrefModel ? "bond" : "engine");
+  switchStrategyTab(desiredTab, false);
+  if (!drawer.open) drawer.showModal();
+  if (typeof hydrateBondDrawer === "function") hydrateBondDrawer();
+  if (focusId) {
+    const target = byId(focusId);
+    if (target) {
+      if (target.tagName === "DETAILS") target.open = true;
+      target.scrollIntoView({ block: "nearest" });
+    }
+  }
+}
+
+function switchSettingsCategory(catId, focusTab = false) {
+  const next = settingsCategories.some(([key]) => key === catId) ? catId : "secDevice";
+  activeSettingsCat = next;
+  selectPage(settingsCategories, next, focusTab);
+  if (next === "secPercept") {
+    if (typeof refreshVisionAiStatus === "function") refreshVisionAiStatus();
+    if (typeof probePacketEnvironment === "function") probePacketEnvironment(false);
+  }
+  if (next === "secModelLibrary" && typeof refreshModelLibrary === "function") {
+    refreshModelLibrary();
+  }
+  document.dispatchEvent(new CustomEvent("settings-category-change", { detail: { category: next } }));
 }
 
 function initTabKeys(pages, change) {
   for (const [index, [key, tid, pid]] of pages.entries()) {
-    byId(pid).addEventListener("beforematch", () => change(key));
-    byId(tid).addEventListener("keydown", ev => {
+    const panel = byId(pid);
+    const tab = byId(tid);
+    if (!panel || !tab) continue;
+    panel.addEventListener("beforematch", () => change(key));
+    tab.addEventListener("keydown", ev => {
       const n = pages.length;
       const target = new Map([
         ["ArrowRight", (index + 1) % n], ["ArrowLeft", (index + n - 1) % n],
@@ -320,6 +393,18 @@ function initTabKeys(pages, change) {
   }
 }
 
+function bindBackdropDismiss(dialog) {
+  if (!dialog || dialog._backdropBound) return;
+  dialog._backdropBound = true;
+  dialog.addEventListener("click", ev => {
+    if (ev.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) {
+      dialog.close();
+    }
+  });
+}
+
 function toggleLaunchSettings() {
   const btn = byId("toggleSetup");
   btn.setAttribute("aria-expanded", String(btn.getAttribute("aria-expanded") !== "true"));
@@ -329,10 +414,13 @@ function toggleLaunchSettings() {
 function initMainTabs() {
   initTabKeys(workspacePages, switchMainTab);
   initTabKeys(detailPages, switchDockTab);
-  const dock = byId("utilityDock");
-  dock.addEventListener("close", () => {
-    if (!dock.open) setAimEquip(false);
-  });
+  initTabKeys(strategyPages, switchStrategyTab);
+  initTabKeys(settingsCategories, switchSettingsCategory);
+  bindBackdropDismiss(byId("strategyDrawer"));
+  bindBackdropDismiss(byId("settingsDialog"));
+  selectPage(detailPages, activeDockTab || "logs", false);
+  selectPage(strategyPages, activeStrategyTab || "bond", false);
+  selectPage(settingsCategories, activeSettingsCat || "secDevice", false);
   const fromUrl = () => {
     const name = location.hash.slice(1);
     if (!name || workspacePages.some(([key]) => key === name)) switchMainTab(name, false, false);

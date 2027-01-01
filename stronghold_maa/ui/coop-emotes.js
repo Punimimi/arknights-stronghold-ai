@@ -5,8 +5,23 @@
   const form = el("emoteForm");
   const open = el("openEmotes");
   const error = el("emoteError");
-  const events = {opening: "开场", win: "战斗胜利", loss: "战斗失利"};
-  let current, busy = false, available = false, hasDraft = false;
+  const events = {
+    opening: "开场",
+    win: "战斗胜利",
+    loss: "战斗失利",
+    mate_hp_drop: "队友掉血（联机）",
+    mate_hp_hold: "队友没掉血（联机）",
+    self_leak_saved: "己漏怪但联防队友兜住未掉血",
+  };
+  const shortTags = {
+    opening: "开",
+    win: "胜",
+    loss: "负",
+    mate_hp_drop: "掉",
+    mate_hp_hold: "稳",
+    self_leak_saved: "兜",
+  };
+  let current, busy = false, available = false;
 
   for (const [event, title] of Object.entries(events)) {
     const group = document.createElement("fieldset");
@@ -35,11 +50,10 @@
   }
 
   function updateButtons() {
-    open.disabled = busy;
+    open.disabled = !current || busy;
     el("saveEmotes").disabled = busy || !available;
-    el("cancelEmotes").disabled = busy;
-    el("clearEmotes").disabled = busy || !available;
-    for (const group of form.querySelectorAll("fieldset")) group.disabled = busy || !available;
+    el("cancelEmotes").disabled = el("clearEmotes").disabled = busy;
+    for (const group of form.querySelectorAll("fieldset")) group.disabled = busy;
   }
 
   function sync(mc) {
@@ -47,40 +61,26 @@
     available = Boolean(mc?.coop_emotes && !mc.control_unavailable);
     if (available) {
       current = mc.coop_emotes;
-      if (dialog.open && !hasDraft) {
-        fill(current);
-        hasDraft = true;
-      }
       const active = Object.keys(events).filter(k => current[k]);
       open.classList.toggle("configured", active.length > 0);
       el("emoteCaption").textContent = "自动表情" + (active.length ? " · " + active.length + " 项" : "");
       el("emoteState").dataset.summary = active.length
-        ? Object.keys(events).map((k, i) => ["开", "胜", "负"][i] + (current[k] || "–")).join("  ") : "联机 · 关闭";
+        ? active.map(k => (shortTags[k] || k) + current[k]).join(" ") : "联机 · 关闭";
       open.title = active.map(k => events[k] + " " + current[k] + " 号").join("、") || "联机自动表情已关闭";
-    } else {
-      open.classList.remove("configured");
-      el("emoteCaption").textContent = "自动表情";
-      el("emoteState").dataset.summary = "偏好不可用";
-      open.title = mc?.control_error || "暂时无法读取操作偏好，请稍后再保存。";
+      open.setAttribute("aria-label", "自动表情，" + open.title);
     }
-    open.setAttribute("aria-label", "自动表情，" + open.title);
     // The status poll can update the summary, never the open form's draft.
     if (!available || error.dataset.offline) {
       error.dataset.offline = available ? "" : "1";
       error.hidden = available;
-      error.textContent = available ? "" : open.title;
+      error.textContent = available ? "" : "暂时无法读取操作偏好，请稍后再保存。";
     }
     updateButtons();
   }
 
   open.addEventListener("click", () => {
-    hasDraft = available;
-    if (available) {
-      fill(current);
-      error.hidden = true;
-    } else {
-      for (const input of form.querySelectorAll("input")) input.checked = false;
-    }
+    fill(current);
+    if (available) error.hidden = true;
     dialog.showModal();
   });
   el("clearEmotes").addEventListener("click", () => fill(null));
@@ -95,7 +95,7 @@
     error.hidden = true;
     try {
       const data = await saveManualSettings({coop_emotes: slots});
-      if (data.manual.control_unavailable || !data.manual.coop_emotes) {
+      if (!data.manual.coop_emotes) {
         throw new Error(data.message || "未能保存自动表情");
       }
       busy = false;

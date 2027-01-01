@@ -527,49 +527,27 @@ class CardNameMatcher:
         ]
 
         # 加载待部署区/场上干员召唤物名录（独立于商店词库，绝不混入商店 OCR，仅用于详情栏查名、防误卖与免费部署）
+        # 单一事实源优先读取 data/tokens.json + data/chess.json（18 种 placeable=true 召唤物，严禁纳入 placeable=false 的风雪之眼）
+        from .summon_deploy import build_summon_catalog
+
         self.summon_meta: dict[str, dict[str, Any]] = {}
         self.summon_clean_to_name: dict[str, str] = {}
         self.summon_owner_ops: set[str] = set()
-        fallback_summons = [
-            {"name": "“打字机”", "owners": ["鸿雪"], "position": "RANGED", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "全自动造型仪", "owners": ["罗比菈塔"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "爬行号·防护单元", "owners": ["凯瑟琳"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "机动盾牌", "owners": ["涤火杰西卡"], "position": "MELEE", "baseBlock": 2, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
-            {"name": "白铁™多功能平台", "owners": ["白铁"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "铁钳号·原型机", "owners": ["白铁"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "幻影", "owners": ["夜莺"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
-            {"name": "风雪之眼", "owners": ["凛御银灰"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "夜灯", "owners": ["淬羽赫默"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "指挥中心", "owners": ["可露希尔"], "position": "ALL", "baseBlock": 2, "occupiesCell": True, "ownerRangeOnly": True, "preferNearOwner": True},
-            {"name": "流形", "owners": ["缪尔赛思"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": True, "preferNearOwner": True},
-            {"name": "工程蓄水炮", "owners": ["温蒂"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-            {"name": "重构体", "owners": ["Mon3tr"], "position": "MELEE", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": False},
-            {"name": "斯卡蒂的海嗣", "owners": ["浊心斯卡蒂"], "position": "ALL", "baseBlock": 0, "occupiesCell": True, "ownerRangeOnly": False, "preferNearOwner": True},
-        ]
-        summons_raw: list[dict[str, Any]] = []
+        catalog_summons = build_summon_catalog(data_dir)
+        # 若本地存在额外 summons.json，仅对已确认可部署条目补充可选偏好字段，绝不覆盖 tokens.json 硬性约束或重新引入风雪之眼
         summons_file = data_dir / "summons.json"
         if summons_file.is_file():
             try:
-                summons_raw = list(json.loads(summons_file.read_text(encoding="utf-8")).get("summons") or [])
+                extra_raw = list(json.loads(summons_file.read_text(encoding="utf-8")).get("summons") or [])
             except Exception:
-                summons_raw = []
-        if not summons_raw:
-            summons_raw = fallback_summons
-        for item in summons_raw:
-            sname = str(item.get("name") or "").strip()
-            if not sname:
-                continue
-            owners = [str(ow).strip() for ow in (item.get("owners") or []) if str(ow).strip()]
-            self.summon_meta[sname] = {
-                "name": sname,
-                "owners": owners,
-                "position": str(item.get("position") or "ALL").upper(),
-                "baseBlock": int(item.get("baseBlock") or 0),
-                "occupiesCell": bool(item.get("occupiesCell", True)),
-                "ownerRangeOnly": bool(item.get("ownerRangeOnly", False)),
-                "preferNearOwner": bool(item.get("preferNearOwner", False)),
-            }
-            for ow in owners:
+                extra_raw = []
+            for item in extra_raw:
+                sname = str(item.get("name") or "").strip()
+                if sname and sname in catalog_summons and item.get("preferNearOwner") is True:
+                    catalog_summons[sname]["preferNearOwner"] = True
+        for sname, entry in catalog_summons.items():
+            self.summon_meta[sname] = dict(entry)
+            for ow in (entry.get("owners") or ()):
                 self.summon_owner_ops.add(ow)
             cl_s = _clean_text(sname)
             if cl_s:
@@ -1237,6 +1215,7 @@ class StrongholdVision:
         """Read a report region on this frame only. Pipeline boxes may belong to a previous frame."""
         x, y, w, h = {
             "title": (65, 156, 450, 160),
+            "team_title": (0, 593, 415, 127),
             "下一步": (988, 607, 289, 103),
             "返回主页": (735, 576, 545, 144),
         }[region]
@@ -1248,24 +1227,43 @@ class StrongholdVision:
         except Exception:
             return []
 
-    def settlement_button(self, context: Any, image: np.ndarray, label: str) -> PixelPoint | None:
+    def settlement_button(self, context: Any, image: np.ndarray, label: str, *,
+                          require_pair: bool = False) -> PixelPoint | None:
         boxes = self.settlement_labels(context, image, label)
         if not boxes or any(b.score < .85 for _, b in boxes):
             return None
         text = "".join(t for t, _ in boxes)
         # The two team buttons can each be split into contiguous OCR fragments.
-        if label == "返回主页" and text == label + "继续搜寻":
+        if label == "返回主页" and text in (label + "继续搜寻", label + "回到同盟"):
             split = next((i for i in range(1, len(boxes))
                           if "".join(t for t, _ in boxes[:i]) == label), None)
-            if not split or not self._opening_button(boxes[split:], "继续搜寻"):
+            if not split or not self._opening_button(boxes[split:], text[len(label):]):
                 return None
             home, search = boxes[split - 1][1], boxes[split][1]
             if home.x + home.w >= search.x or abs(home.cy - search.cy) > .35 * min(home.h, search.h):
                 return None
             boxes = boxes[:split]
-        elif text != label:
+        elif text != label or require_pair:
             return None
         return self._opening_button(boxes, label)
+
+    def team_clear_home(self, context: Any, image: np.ndarray) -> PixelPoint | None:
+        """未读到个人报告时，左下结果、回合数与右下双按钮须在同一帧出现。"""
+        fields = {}
+        for text, box in self.settlement_labels(context, image, "team_title"):
+            if text == "模拟中断":
+                return None
+            if text in ("模拟完成", "同盟通过回合", "15"):
+                if text in fields or box.score < .85:
+                    return None
+                fields[text] = box
+        if len(fields) != 3:
+            return None
+        win, title, count = (fields[k] for k in ("模拟完成", "同盟通过回合", "15"))
+        if (win.cx >= title.x or title.cy >= count.cy or not title.x <= count.cx <= title.x + title.w
+                or abs(win.cy - count.cy) > max(win.h, count.h)):
+            return None
+        return self.settlement_button(context, image, "返回主页", require_pair=True)
 
     def coop_wait_notice(self, context: Any, image: np.ndarray) -> str | None:
         """识别需要等待或人工查看的提示，不返回点击位置。"""
@@ -2107,7 +2105,7 @@ class StrongholdVision:
         cache = bank.setdefault("overlay_masks", {})
         if taken not in cache:
             yy, xx = np.ogrid[:32, :32]
-            visible = yy <= 21 if taken else np.logical_not((xx >= 19) & (yy <= 12))
+            visible = yy <= 21 if taken else ~((xx >= 19) & (yy <= 12))
             mask = bank["inner_mask"] & visible
             cache[taken] = {"inner_mask": mask, "ids": bank["ids"],
                             "full_mat": self._build_portrait_feature_matrix(bank, mask)}
@@ -5295,6 +5293,13 @@ class StrongholdVision:
         if panel_k and classic_shop.collapsed_badge(img, self.geo):
             return False
         k = panel_k or k
+        # 可露希尔的收起等级牌可定位实际缩放。按错误比例取样时，刷新框会落在黄色地图上。
+        if not panel_k:
+            badge_k = self._closure_badge_scale(img, self.geo)
+            if (badge_k is not None and badge_k != k
+                    and self.detect_shop_theme(img, default="") == "closure"
+                    and self.has_ready_button_fast(img, badge_k)):
+                k = badge_k
         s = self.geo.base_scale(w, h) * max(0.75, float(k))
         if self.has_lit_refresh(img, k):
             return True
@@ -6017,6 +6022,26 @@ class StrongholdVision:
         if mv_join is not None and 0 <= mv_join <= 99:
             return mv_join
         return None
+
+    def closure_review_prices(self, context: Any, img: np.ndarray, k: float, slots) -> dict[int, int]:
+        """可露希尔刷新复核。按槽分隔右上角数字，避开左侧罗马数字和价签外圈。"""
+        h, w = img.shape[:2]
+        pitch = classic_shop.TAG_PITCH
+        strip = np.zeros((66, 7 * pitch, 3), np.uint8)
+        for slot in slots:
+            rect = self.geo.shop_card_rect(slot, w, h, k, theme="closure")
+            x, y = round(rect.x + rect.w * .74), round(rect.y + rect.h * .05)
+            dx, dy = round(rect.w * .055), round(rect.h * .045)
+            if min(dx, dy) < 4 or x - dx < 0 or y - dy < 0 or x + dx > w or y + dy > h:
+                continue
+            patch = img[y - dy:y + dy, x - dx:x + dx]
+            if patch.max() < 135 or np.ptp(patch.max(axis=2)) < 70:
+                continue
+            center = (slot + 1) * pitch + pitch // 2
+            strip[9:57, center - 22:center + 22] = cv2.resize(
+                patch, (44, 48), interpolation=cv2.INTER_CUBIC,
+            )
+        return self._classic_prices(context, strip)
 
     def _classic_prices(self, context: Any, strip: np.ndarray) -> dict[int, int]:
         """一次识别整排价签。拒绝跨槽、低置信及同一价签的冲突读数，-1 为升级费。"""

@@ -4,16 +4,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-EVENTS = {"opening": "开场", "win": "战斗胜利", "loss": "战斗失利"}
+BASE_EVENTS = {"opening": "开场", "win": "战斗胜利", "loss": "战斗失利"}
+TEAM_EVENTS = {
+    "mate_hp_drop": "队友掉血",
+    "mate_hp_hold": "队友没掉血",
+    "self_leak_saved": "己漏怪队友兜住",
+}
+EVENTS = {**BASE_EVENTS, **TEAM_EVENTS}
 
 
 def emote_settings(value: Any = None, *, strict: bool = False) -> dict[str, int]:
-    """A partial, corrupt or older control file must never opt the player in."""
-    if (isinstance(value, dict) and value.keys() == EVENTS.keys()
-            and all(type(n) is int and 0 <= n <= 6 for n in value.values())):
-        return {event: value[event] for event in EVENTS}
+    """A partial, corrupt or older control file must never opt the player in.
+
+    向后兼容旧版 3 项配置（opening/win/loss），新增的 3 项联机队友联动事件默认补 0（关闭）。
+    """
+    if isinstance(value, dict) and set(value.keys()) in (set(BASE_EVENTS.keys()), set(EVENTS.keys())):
+        if all(type(n) is int and 0 <= n <= 6 for n in value.values()):
+            return {event: int(value.get(event, 0)) for event in EVENTS}
     if strict:
-        raise ValueError("请为开场、战斗胜利和战斗失利分别选择关闭或 1 到 6 号表情")
+        raise ValueError("请为各项联机自动表情分别选择关闭或 1 到 6 号表情")
     return dict.fromkeys(EVENTS, 0)
 
 
@@ -190,13 +199,18 @@ class BattlePanel:
                 return "start"
         return "active"
 
-    def event(self) -> str | None:
+    def leak_pixels(self) -> int:
         import numpy as np
-        status = self.counter()
         strip = self.badge[33:41, 9:51] if self.ui_scale == 1 else self.badge[35:45, :43]
         b, g, r = strip.astype(np.int16).transpose(2, 0, 1)
-        # The orange runner disappears when the red HP deduction appears.
-        leaks = int(((r - g > 80) & (r > 140) & (b < 75)).sum())
+        return int(((r - g > 80) & (r > 140) & (b < 75)).sum())
+
+    def has_leak_indicator(self) -> bool:
+        return self.leak_pixels() >= (25 if self.ui_scale == 1 else 16)
+
+    def event(self) -> str | None:
+        status = self.counter()
+        leaks = self.leak_pixels()
         if status == "start" and leaks < 5 and not self.damage:
             return "opening"
         if status == "complete":
@@ -221,28 +235,105 @@ class EmoteTracker:
         self.last_result = 0
         self.awaiting_battle = False
         self.pending: Emote | None = None
+        self.team_events_sent: dict[int, set[str]] = {}
 
-    def observe(self, panel: BattlePanel, rd: int, slots: dict[str, int]) -> Emote | None:
+    def observe(
+        self,
+        panel: BattlePanel,
+        rd: int,
+        slots: dict[str, int],
+        *,
+        team_outcome: dict[str, Any] | None = None,
+    ) -> Emote | None:
         self.pending = None
-        if not 1 <= rd <= 20 or rd <= self.last_result:
+        if not 1 <= rd <= 20:
             return None
-        event = panel.event()
-        if self.awaiting_battle:
-            # The packet/round label can advance before the previous HUD fades.
-            if event != "opening" and panel.counter() != "active":
-                return None
-            self.awaiting_battle = False
-        if rd > 1 or event in ("win", "loss"):
-            self.opening_seen = True
-        if not event:
+        sent_team = self.team_events_sent.setdefault(rd, set())
+        outcome = team_outcome if isinstance(team_outcome, dict) else {}
+        has_mates = bool(outcome.get("has_teammates"))
+        mate_dropped = bool(outcome.get("mate_dropped"))
+        mate_held = bool(outcome.get("mate_held"))
+        self_leaked_pkt = bool(outcome.get("self_leaked"))
+        self_hp_dropped = bool(outcome.get("self_hp_dropped")) or bool(panel.damage)
+        battle_settled = bool(outcome.get("battle_settled"))
+
+        def _emit(ev_name: str, *, is_team: bool = False) -> Emote | None:
+            slot = int(slots.get(ev_name) or 0)
+            if is_team:
+                sent_team.add(ev_name)
+            if slot and not panel.is_open():
+                self.pending = Emote(rd, ev_name, slot)
+                return self.pending
             return None
-        if event == "opening":
-            if self.opening_seen:
+
+        # 1. 战斗中或结算阶段实时检测到队友掉血（每回合至多发 1 次，且不提前抢占未识别完的旧帧）
+        if (
+            has_mates
+            and mate_dropped
+            and "mate_hp_drop" not in sent_team
+            and int(slots.get("mate_hp_drop") or 0) > 0
+            and (not self.awaiting_battle or rd >= self.last_result)
+        ):
+            return _emit("mate_hp_drop", is_team=True)
+
+        # 2. 原有战斗面板事件（开场 / 胜利 / 失利）及与联防兜底联动
+        if rd > self.last_result:
+            event = panel.event()
+            if self.awaiting_battle:
+                # The packet/round label can advance before the previous HUD fades.
+                if event != "opening" and panel.counter() != "active":
+                    event = None
+                else:
+                    self.awaiting_battle = False
+            if rd > 1 or event in ("win", "loss"):
+                self.opening_seen = True
+            if event == "opening":
+                if not self.opening_seen:
+                    self.opening_seen = True
+                    return _emit("opening")
+            elif event in ("win", "loss"):
+                self.last_result = rd
+                self.awaiting_battle = True
+                self_leaked = self_leaked_pkt or panel.has_leak_indicator()
+                # 自己漏怪了，但联防队友成功兜住且自己与队友都没掉血 -> 最高优先发「己漏怪队友兜住」
+                if (
+                    has_mates
+                    and self_leaked
+                    and not self_hp_dropped
+                    and not mate_dropped
+                    and "self_leak_saved" not in sent_team
+                    and int(slots.get("self_leak_saved") or 0) > 0
+                ):
+                    return _emit("self_leak_saved", is_team=True)
+                # 否则优先发送用户配置的本机胜负表情；若本机胜负关闭，顺手检查队友没掉血
+                if int(slots.get(event) or 0) > 0:
+                    return _emit(event)
+                if (
+                    has_mates
+                    and mate_held
+                    and not mate_dropped
+                    and "mate_hp_hold" not in sent_team
+                    and int(slots.get("mate_hp_hold") or 0) > 0
+                ):
+                    return _emit("mate_hp_hold", is_team=True)
                 return None
-            self.opening_seen = True
-        else:
-            self.last_result = rd
-            self.awaiting_battle = True
-        if slots[event] and not panel.is_open():
-            self.pending = Emote(rd, event, slots[event])
-        return self.pending
+
+        # 3. 本机胜负已处理或通过抓包结算完成：检查队友兜底 / 队友没掉血（每回合至多各 1 次）
+        if has_mates and (battle_settled or rd == self.last_result or panel.counter() == "complete"):
+            self_leaked = self_leaked_pkt or panel.has_leak_indicator()
+            if (
+                self_leaked
+                and not self_hp_dropped
+                and not mate_dropped
+                and "self_leak_saved" not in sent_team
+                and int(slots.get("self_leak_saved") or 0) > 0
+            ):
+                return _emit("self_leak_saved", is_team=True)
+            if (
+                mate_held
+                and not mate_dropped
+                and "mate_hp_hold" not in sent_team
+                and int(slots.get("mate_hp_hold") or 0) > 0
+            ):
+                return _emit("mate_hp_hold", is_team=True)
+        return None

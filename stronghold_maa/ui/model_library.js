@@ -290,7 +290,7 @@ const refreshModelLibrary = (() => {
     }
     saveLaunchChoices();
     renderCoopModels();
-    byId("utilityDock").close();
+    byId("settingsDialog")?.close();
     showToast("已选用该模型，下次启动任务时生效");
   }
 

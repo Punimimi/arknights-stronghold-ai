@@ -299,9 +299,57 @@ def check_siracusa(engine: Path, folder: Path) -> dict:
     return dict(checked=2 * len(roles), differences={})
 
 
+def check_installed(key, folder, old, engine, protocol, cross_toolchain):
+    """Compare the data-only distribution against its pinned pre-upgrade worker."""
+    cases = dict(samples(key, folder))
+    errors, protocols = {}, {}
+    exact = checked = 0
+    max_logit_delta = 0.0
+    for mode in (("solo", "coop") if key == "alphaark_v040" else ("latest", "legacy")):
+        args = ["--model", key] + {"legacy": ["--legacy"], "coop": ["--coop"]}.get(mode, [])
+        baseline, _, _ = run(old, folder, list(cases.values()), *args)
+        current, _, _ = run(engine, folder, list(cases.values()), *args)
+        for name, a, b in zip(cases, baseline, current, strict=True):
+            checked += 1
+            if "result" not in a or "result" not in b:
+                errors[f"{mode}/{name}"] = [a.get("error"), b.get("error")]
+                continue
+            if key == "alphaark_v040" and cases[name]["op"] == "layout":
+                a["result"].update(trial=None, search=None)
+                # Wall time is not a model output. Keep missing keys visible.
+                for row in (a, b):
+                    plan = row["result"].get("layer_plan")
+                    if isinstance(plan, dict) and type(plan.get("ms")) in (int, float):
+                        plan["ms"] = 0
+            exact += int(a == b)
+            if key in ("siracusa_v23", "victoria_v1"):
+                # Only allow small cross-CRT deviations in OPS15 logits.
+                # Never relax candidate order, actions, values, positions or SBP.
+                for x, y in zip(a["result"].get("ranked", []), b["result"].get("ranked", [])):
+                    if "logit" in x and "logit" in y:
+                        delta = abs(x["logit"] - y["logit"])
+                        max_logit_delta = max(max_logit_delta, delta)
+                        if cross_toolchain and delta <= 5e-5:
+                            x["logit"] = y["logit"]
+            if diff := difference(a, b):
+                errors[f"{mode}/{name}"] = diff
+        if protocol and key != "alphaark_v040" and not errors:
+            protocols[mode] = check_protocol(engine, key, folder, folder / "data", cases, current,
+                                             legacy=mode == "legacy")
+    if key == "alphaark_v040":
+        extra = check_prepfin(engine, folder)
+        errors.update(extra["differences"])
+        checked += extra["checked"]
+    return dict(exact=exact, checked=checked, differences=errors, protocol=protocols,
+                max_ops15_logit_delta=max_logit_delta, cross_toolchain=cross_toolchain)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--cross-toolchain", action="store_true",
+                        help="仅用于已安装版本对比，OPS15 候选 logit 绝对误差上限 0.00005")
+    parser.add_argument("--installed-baseline", type=Path, help="与 0.8.41 统一引擎对照已安装模型")
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--damaztic", type=Path)
     parser.add_argument("--siracusa-only", action="store_true", help="仅验证新版叙拉古三套摆位权重")
@@ -310,6 +358,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.engine.resolve(strict=True)
+    if args.installed_baseline:
+        args.installed_baseline = args.installed_baseline.resolve(strict=True)
+        if digest(args.installed_baseline) != "4197c38aad686da858062db99be8ae1f6f9d5e77942a2a603a4ef85b3f03f2a9":
+            raise ValueError("0.8.41 基线引擎校验失败")
     results = {}
     for key, profile in NATIVE_PROFILES.items():
         if args.siracusa_only and key != "siracusa_v23":
@@ -323,8 +375,12 @@ def main():
             continue
         if key == "alphaark_v040" and not folder.is_dir():
             continue
+        if args.installed_baseline and not folder.is_dir():
+            print(key, "未安装")
+            continue
         try:
-            entry = (check_siracusa(binary, folder) if args.siracusa_only else
+            entry = (check_installed(key, folder, args.installed_baseline, binary, args.protocol, args.cross_toolchain)
+                     if args.installed_baseline else check_siracusa(binary, folder) if args.siracusa_only else
                      check_prepfin(binary, folder) if key == "alphaark_v040" else
                      check(key, folder, args.models, binary, args.dump, protocol=args.protocol))
         except (ValueError, OSError, KeyError, ProtocolError, subprocess.SubprocessError) as error:
@@ -333,7 +389,7 @@ def main():
         results[key] = entry
     args.output.write_text(json.dumps({"engine": digest(binary), "profiles": results},
                                       ensure_ascii=False, indent=2) + "\n", encoding="utf8")
-    sys.exit(int(any(row["differences"] for row in results.values())))
+    sys.exit(int(not results or any(row["differences"] for row in results.values())))
 
 
 if __name__ == "__main__":

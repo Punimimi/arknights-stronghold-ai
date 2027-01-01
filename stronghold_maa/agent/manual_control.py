@@ -9,6 +9,7 @@ from .alphaark_sim_rerank import (
     normalize_battle_sim_level, normalize_battle_sim_preference, normalize_defer_placement,
 )
 from .coop_emotes import emote_settings
+from .coop_teammates import normalize_beacon_min_tier
 from .runtime import DEFAULT_FORCE_CONTINUE
 
 
@@ -18,7 +19,7 @@ _FLAGS = {
     "pause_before_ready": False,
     "force_continue": DEFAULT_FORCE_CONTINUE,
     "auto_equip": True,
-    "auto_commander_skill": True,
+    "auto_commander_skill": False,
     "auto_pick_reward": True,
     "auto_pick_strategy": True,
     "click_inspect_uncertain": True,
@@ -46,10 +47,13 @@ def manual_settings(raw: dict, *, board_default: str) -> dict:
         **state,
         "pause_confirmed": state["paused"] and raw.get("pause_confirmed") is True,
         "vision_ai_enabled": raw.get("vision_ai_enabled") is True,
+        "auto_hand_advice_enabled": raw.get("auto_hand_advice_enabled") is True,
         "block_risky_fallbacks": raw.get("block_risky_fallbacks") is not False,
         "shadow_continue_on_timeout": raw.get("shadow_continue_on_timeout", True) is True,
         "auto_restart_on_stall": raw.get("auto_restart_on_stall", True) is True,
         "auto_sell_muelsyse": raw.get("auto_sell_muelsyse", True) is True,
+        "auto_coop_beacon_gift": raw.get("auto_coop_beacon_gift", True) is True,
+        "coop_beacon_min_tier": normalize_beacon_min_tier(raw.get("coop_beacon_min_tier")),
         "battle_sim_rerank": raw.get("battle_sim_rerank", True) is True,
         "battle_sim_level": normalize_battle_sim_level(raw.get("battle_sim_level")),
         "battle_sim_preference": normalize_battle_sim_preference(raw.get("battle_sim_preference")),
@@ -60,20 +64,6 @@ def manual_settings(raw: dict, *, board_default: str) -> dict:
         "equip_priority_ops": [str(x).strip() for x in priority if str(x).strip()] if isinstance(priority, list) else [],
         "pending_commands": [c for c in commands if isinstance(c, dict)] if isinstance(commands, list) else [],
     }
-
-
-def unavailable_control(exc: Exception, previous: dict, *, board_default: str) -> dict:
-    # A failed read cannot replay a command or confirm an unobserved pause.
-    if isinstance(exc, PermissionError):
-        reason = ("当前账户权限不足，无法读取操作偏好，原设置已保留。"
-                  "请完全退出作战台，用上次保存时的账户和启动方式重新打开，或检查设置文件的读写权限。")
-    elif isinstance(exc, ValueError):
-        reason = "操作偏好文件格式有误，原文件已保留。请退出作战台后检查或恢复 debug/manual_control.json。"
-    else:
-        reason = "暂时无法读取操作偏好，请稍后重试。"
-    return {**manual_settings({}, board_default=board_default), **previous,
-            "pending_commands": [], "control_unavailable": True, "control_error": reason,
-            "pause_confirmed": False}
 
 
 def read_control(path: Path, previous: dict, *, board_default: str) -> dict:
@@ -88,5 +78,7 @@ def read_control(path: Path, previous: dict, *, board_default: str) -> dict:
         if not isinstance(raw, dict):
             raise ValueError("控制设置必须是对象")
         return manual_settings(raw, board_default=board_default)
-    except (OSError, ValueError) as exc:
-        return unavailable_control(exc, previous, board_default=board_default)
+    except (OSError, ValueError):
+        # A failed read cannot replay a command or confirm an unobserved pause.
+        return {**manual_settings({}, board_default=board_default), **previous,
+                "pending_commands": [], "control_unavailable": True, "pause_confirmed": False}

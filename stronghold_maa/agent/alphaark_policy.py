@@ -13,19 +13,19 @@ from pathlib import Path
 import re
 import time
 import unicodedata
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .alphaark_ready import REVIEW_ACTIONS, ranked_probabilities
 from .diy_slots import DiyPickOrder
 from .model_catalog import shared_data
 from .model_registry import (
-    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID, ALPHAARK_V040_ID,
+    ALPHAARK_MODEL_ID as ID, ALPHAARK_STABLE_ID as STABLE_ID, ALPHAARK_V040_ID, ALPHAARK_R4GAIN_ID,
     ALPHAARK_BLOODWOLF_ID as BLOODWOLF_ID, ALPHAARK_DAMAZTIC_ID as DAMAZTIC_ID,
     ALPHAARK_CARRY_V2_ID as CARRY_V2_ID, ALPHAARK_CARRY_V23_ID as CARRY_V23_ID,
     SIRACUSA_V23_ID,
     UNIFIED_METAV3_ID, UNIFIED_CARRY_ID, NATIVE_CARRY_IDS, UNIFIED_IDS,
     COMMUNITY_NATIVE_IDS, COMMUNITY_NATIVE_PREFERRED, FIXED_OPENINGS,
-    CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES,
+    CARRY_V4_PREFERRED, NATIVE_PROFILES, BUNDLED_POLICIES, normalize_model_id,
 )
 from .siracusa_front import (
     FRONT_LAST as SIRACUSA_FRONT_LAST,
@@ -33,6 +33,7 @@ from .siracusa_front import (
     adjust_siracusa_front,
 )
 from .alphaark_community import COMMUNITY_ROOTS, community_runtimes
+from . import alphaark_r4gain
 from . import rain040
 from .alphaark_rain import RAIN_ID, RAIN_LABEL, RAIN_ROOT, rain_runtime
 from .alphaark_runtime import (
@@ -69,10 +70,17 @@ from .alphaark_sim_rerank import (
     DEFAULT_LAYOUT_VALIDATION_TOP_K,
     LayoutControl,
     evaluate_positional_stacking,
+    extract_policy_rerank_prefs,
     normalize_battle_sim_preference,
+    normalize_boss_override_id,
+    normalize_layout_rerank_summary,
+    normalize_layout_reposition_mode,
+    normalize_sim_rerank_backend,
     plan_move_cost,
     prediction_metrics,
     prediction_score,
+    read_uabq_policy_prefs,
+    should_zero_reposition_penalties,
 )
 
 LABEL = "AlphaArk · 经济 v0.3.2 / 摆位 v0.2.0 / 评分 v0.1.0"
@@ -526,6 +534,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         variant: str = ID,
         difficulty_mode: str | None = None,
     ):
+        variant = normalize_model_id(variant) or ID
         clean_diff = str(difficulty_mode or "").strip() or None
         super().__init__(
             brain_mode="onnx",
@@ -578,11 +587,20 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             self._asset_root = CARRY_V23_ROOT if v23 else CARRY_V2_ROOT
             default_runner = carry_v23_runtime if v23 else carry_v2_runtime
             init_band = BAND
+        elif variant == ALPHAARK_R4GAIN_ID:
+            from . import alphaark_v040
+            self.variant = variant
+            self._asset_root = alphaark_r4gain.BASE
+            self._rain040 = False
+            self._r4gain = True
+            default_runner = alphaark_v040.R4gainRunner(bool(clean_diff and clean_diff.startswith("mode_multi_")))
+            init_band = BAND
         elif variant == ALPHAARK_V040_ID or rain040.active(RAIN_ROOT.parents[1], variant):
             from . import alphaark_v040
             self.variant = variant
             self._asset_root = alphaark_v040.ROOT
             self._rain040 = variant == RAIN_ID
+            self._r4gain = False
             default_runner = alphaark_v040.Runner(bool(clean_diff and clean_diff.startswith("mode_multi_")),
                                                    rain=self._rain040)
             init_band = BAND
@@ -735,7 +753,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
 
     @property
     def _uses_v040(self):
-        return self.variant == ALPHAARK_V040_ID or getattr(self, "_rain040", False)
+        return self.variant == ALPHAARK_V040_ID or getattr(self, "_rain040", False) or getattr(self, "_r4gain", False)
 
     @property
     def active_engine_name(self):
@@ -751,6 +769,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return CARRY_V23_LABEL if self.variant == CARRY_V23_ID else CARRY_V2_LABEL
         if self.variant == ALPHAARK_V040_ID:
             return NATIVE_PROFILES[self.variant].display_name
+        if self.variant == ALPHAARK_R4GAIN_ID:
+            return alphaark_r4gain.TITLE
         if self.variant == RAIN_ID:
             return rain040.TITLE if getattr(self, "_rain040", False) else RAIN_LABEL
         if self.variant in COMMUNITY_NATIVE_IDS:
@@ -1976,6 +1996,90 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     )
                 raise AlphaArkError("商店卡牌均未确认，已阻止刷新与就绪")
 
+    def _resolve_uabq_prefs_path(self) -> Path:
+        custom = getattr(self, "_uabq_prefs_path", None)
+        if custom is not None:
+            return Path(custom)
+        runner_path = getattr(getattr(self, "runner", None), "_prefs_path", None)
+        if runner_path is not None:
+            return Path(runner_path)
+        maa_root = Path(__file__).resolve().parents[1]
+        if self.variant in BUNDLED_POLICIES:
+            prefs_file = getattr(BUNDLED_POLICIES[self.variant], "prefs_file", "uabq_gf_prefs.json")
+            return maa_root / "config" / str(prefs_file or "uabq_gf_prefs.json")
+        return maa_root / "config" / "uabq_gf_prefs.json"
+
+    def _read_uabq_policy_prefs(self) -> dict[str, Any]:
+        override = getattr(self, "_uabq_prefs_override", None)
+        if isinstance(override, Mapping):
+            return extract_policy_rerank_prefs(override)
+        return read_uabq_policy_prefs(self._resolve_uabq_prefs_path())
+
+    def _resolve_effective_boss_id(
+        self,
+        round_num: int | None,
+        owner: Any = None,
+        st: Any = None,
+        *,
+        prefs: Mapping[str, Any] | None = None,
+    ) -> tuple[str | None, bool]:
+        active_prefs = prefs if isinstance(prefs, Mapping) else self._read_uabq_policy_prefs()
+        manual_boss = normalize_boss_override_id(active_prefs.get("boss_override"))
+        manual_hidden = normalize_boss_override_id(active_prefs.get("hidden_boss_override"))
+        auto_boss = normalize_boss_override_id(
+            getattr(owner, "match_boss_id", None) if owner is not None else None
+        ) or normalize_boss_override_id(
+            getattr(st, "boss_id", None) if st is not None else None
+        )
+        auto_hidden = normalize_boss_override_id(
+            getattr(owner, "match_hidden_boss_id", None) if owner is not None else None
+        ) or normalize_boss_override_id(
+            getattr(st, "hidden_boss_id", None) if st is not None else None
+        )
+        try:
+            rnd = int(round_num or 0)
+        except (TypeError, ValueError):
+            rnd = 0
+        if rnd >= 15:
+            if manual_hidden:
+                return manual_hidden, True
+            if manual_boss:
+                return manual_boss, True
+            if auto_hidden:
+                return auto_hidden, False
+            if auto_boss:
+                return auto_boss, False
+            return None, False
+        if manual_boss:
+            return manual_boss, True
+        if auto_boss:
+            return auto_boss, False
+        return None, False
+
+    def _is_boss_wave(self, q: Mapping[str, Any] | None) -> bool:
+        if not isinstance(q, Mapping):
+            return False
+        try:
+            rnd = int(q.get("round") or 0)
+        except (TypeError, ValueError):
+            rnd = 0
+        if rnd >= 14 or q.get("is_boss_wave"):
+            return True
+        diff = str(getattr(getattr(self, "env", None), "difficulty_mode", "") or "").lower()
+        if "funny" in diff and rnd == 9:
+            return True
+        live = getattr(self, "_layout_live_context", None) or {}
+        wkey = str(q.get("wave_enemy_key") or live.get("wave_enemy_key") or "").lower()
+        if "boss" in wkey:
+            return True
+        return False
+
+    @staticmethod
+    def _strip_internal_state_keys(payload: Mapping[str, Any]) -> dict[str, Any]:
+        if any(str(k).startswith("_") for k in payload):
+            return {k: v for k, v in payload.items() if not str(k).startswith("_")}
+        return dict(payload)
+
     def observe(self, owner, st, locked=(), *, map_id=None):
         self._load_stand_ins(st)
         e = self.env
@@ -2010,18 +2114,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         except (TypeError, ValueError):
             buff_summary = None
         rnd = 15 if st.is_question_round else st.round_num
-        raw_boss_id = (
-            getattr(owner, "match_hidden_boss_id", None)
-            if (rnd or 0) >= 15
-            else getattr(owner, "match_boss_id", None)
-        )
-        boss_id = raw_boss_id.strip() if isinstance(raw_boss_id, str) and raw_boss_id.strip() else None
+        uabq_prefs = self._read_uabq_policy_prefs()
+        boss_id, boss_override_active = self._resolve_effective_boss_id(rnd, owner, st, prefs=uabq_prefs)
         self._layout_live_context = {
             "wave_enemy_key": wave_key,
             "wave_enemies": wave_enemies,
             "enemy_effects": effect_ids,
             "enemy_buff_summary": buff_summary,
             "boss_id": boss_id,
+            "boss_override_active": boss_override_active,
         }
         if rnd is None or not 1 <= rnd <= 15:
             raise AlphaArkError("未确认回合")
@@ -2040,10 +2141,19 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                  cap=int(e.deploy_cap), bans=sorted(self._match_banned_core | self._match_banned_add),
                  layers={k: int(v) for k, v in e.layers.items() if v > 0}, seed=1009 * rnd + self.counts["steps"],
                  promo=bool(st.in_promo_pick), board=[], bench=[], bag=[], shop=[], **self.counts)
-        if boss_id and (self._uses_v040 or self.variant == SIRACUSA_V23_ID):
+        if boss_id:
             q["boss"] = boss_id
-        if wave_key and self._uses_v040:
+            if boss_override_active:
+                q["_boss_override"] = True
+        if wave_key:
             q["wave_enemy_key"] = wave_key
+        if effect_ids:
+            q["effects"] = list(effect_ids)
+        extras = [row for row in wave_enemies if row.get("extra")]
+        if extras:
+            q["bounties"] = [dict(id=f"live_{i}", roundsLeft=1,
+                                   card=dict(enemyKey=row["id"], count=row["count"]))
+                              for i, row in enumerate(extras)]
         seat = Seat(q)
         seat.layout_control = LayoutControl(
             read_control=getattr(owner, "read_manual_control", None),
@@ -2692,7 +2802,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         return best, search_entries, meta
 
     def _rerank_layout_candidates(
-        self, seat, reply, mp, *, started, unit_cache, deferred_cells: frozenset[tuple[int, int]] = frozenset()
+        self,
+        seat,
+        reply,
+        mp,
+        *,
+        started,
+        unit_cache,
+        deferred_cells: frozenset[tuple[int, int]] = frozenset(),
+        boss_deep_search: bool = False,
     ):
         raw_candidates = reply.get("candidates")
         if not isinstance(raw_candidates, list) or not raw_candidates:
@@ -2710,12 +2828,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             return {"used": False, "reason": "disabled"}
         # Start the clock before the first prediction. Zero local-search steps
         # still allows the original candidate comparison.
-        search_deadline = control.deadline(seat.state.get("round"), started, budget_seconds)
+        search_deadline = control.deadline(
+            seat.state.get("round"), started, budget_seconds, boss_deep_search=boss_deep_search
+        )
         if time.monotonic() >= search_deadline:
             expired = control.is_coop and control.turn_started is not None and search_deadline <= started
             return {"used": False, "reason": "coop_expired" if expired else "engine_time"}
         eval_limit = budget_evals if budget_evals > 0 else DEFAULT_LAYOUT_SEARCH_EVALS
-        eval_limit = min(eval_limit, control.search_limits()[0])
+        eval_limit = min(eval_limit, control.search_limits(boss_deep_search=boss_deep_search)[0])
+        effective_level = "deep" if (boss_deep_search and (not control.is_coop or control.turn_started is not None)) else control.level
         candidate_evals = 0
         original_plan = reply.get("plan")
         try:
@@ -2858,12 +2979,15 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             )
         except (TypeError, ValueError):
             validation_top_k = 1
+        if boss_deep_search:
+            validation_top_k = max(validation_top_k, 5)
         validation_reserved_evals = 0
         validation_deadline = search_deadline
         validation_seconds = 0.0
+        valid_wave_matches = ("enemy_counts", "boss_id") if boss_deep_search else ("enemy_counts",)
         if (
             validation_seeds > 1
-            and str(pre_search["metrics"].get("wave_match") or "") == "enemy_counts"
+            and str(pre_search["metrics"].get("wave_match") or "") in valid_wave_matches
         ):
             # 初选也占用上限。余量只够验证一个候选时，无法公平比较两个摆位。
             available = max(0, eval_limit - candidate_evals)
@@ -2918,6 +3042,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 max_rounds = max(1, int(getattr(self, "battle_sim_search_rounds", DEFAULT_LAYOUT_SEARCH_ROUNDS)))
             except (TypeError, ValueError):
                 max_rounds = 1
+            if boss_deep_search and not control.is_coop:
+                max_rounds = max(max_rounds, 3)
             try:
                 base_seed = int((seat.state or {}).get("seed") or 0)
             except (TypeError, ValueError):
@@ -2963,7 +3089,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                         row["cell"], row["dir"] = target
                 q_next["seed"] = base_seed + next_batch
                 try:
-                    fresh_reply = self.runner.request("layout", q_next)
+                    fresh_reply = self.runner.request("layout", self._strip_internal_state_keys(q_next))
                     raw_fresh = fresh_reply.get("candidates") if isinstance(fresh_reply, dict) else None
                     if not isinstance(raw_fresh, list) or not raw_fresh:
                         raise AlphaArkError("递归搜索未返回候选")
@@ -3100,7 +3226,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if control.interrupted():
             return {"used": False, "reason": "interrupted"}
         validated_pool: list[dict[str, Any]] | None = None
-        if validation_reserved_evals and str(chosen["metrics"].get("wave_match") or "") == "enemy_counts":
+        if validation_reserved_evals and str(chosen["metrics"].get("wave_match") or "") in valid_wave_matches:
             by_sig: dict[str, dict[str, Any]] = {}
             for entry in pool:
                 sig = entry.get("sig")
@@ -3236,12 +3362,71 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             if chosen.get("engine_batch") in (None, 0)
             else None
         )
+        pool_by_sig: dict[Any, dict[str, Any]] = {}
+        for entry in pool:
+            sig = entry.get("sig")
+            if sig is None or not isinstance(entry.get("plan"), list) or not isinstance(entry.get("metrics"), Mapping):
+                continue
+            prev = pool_by_sig.get(sig)
+            if prev is None or (entry.get("score") or ()) > (prev.get("score") or ()):
+                pool_by_sig[sig] = entry
+        if validated_pool:
+            for entry in validated_pool:
+                sig = entry.get("sig")
+                if sig is not None and isinstance(entry.get("plan"), list) and isinstance(entry.get("metrics"), Mapping):
+                    pool_by_sig[sig] = entry
+        if (
+            chosen.get("sig") is not None
+            and isinstance(chosen.get("plan"), list)
+            and isinstance(chosen.get("metrics"), Mapping)
+        ):
+            pool_by_sig[chosen["sig"]] = chosen
+        ranked_top = sorted(
+            pool_by_sig.values(),
+            key=lambda e: (
+                1 if e.get("sig") == chosen.get("sig") else 0,
+                e.get("score") or (),
+                -int(e.get("ordinal") or 0),
+            ),
+            reverse=True,
+        )[:3]
+        top_candidates: list[dict[str, Any]] = []
+        for rank_idx, entry in enumerate(ranked_top, 1):
+            if entry.get("sig") == chosen.get("sig"):
+                if entry.get("source") == "local_search":
+                    cand_label = f"候选 #{rank_idx}（搜索终选）"
+                elif entry.get("current_board"):
+                    cand_label = f"候选 #{rank_idx}（原阵终选）"
+                else:
+                    cand_label = f"候选 #{rank_idx}（终选）"
+            elif entry.get("source") == "local_search":
+                cand_label = f"候选 #{rank_idx}（局部搜索）"
+            elif entry.get("current_board"):
+                cand_label = f"候选 #{rank_idx}（原阵）"
+            elif entry.get("engine_index") is not None:
+                cand_label = f"候选 #{rank_idx}（引擎 #{int(entry['engine_index']) + 1}）"
+            else:
+                cand_label = f"候选 #{rank_idx}"
+            top_candidates.append({
+                "rank": rank_idx,
+                "label": cand_label,
+                "plan": [
+                    {
+                        "uid": int(p["uid"]),
+                        "cell": [int(p["cell"][0]), int(p["cell"][1])],
+                        "dir": str(p["dir"]),
+                    }
+                    for p in entry["plan"]
+                ],
+                "metrics": deepcopy(dict(entry["metrics"])),
+                "metrics_available": True,
+            })
         result = {
             "used": True,
             "candidates": candidates_total,
             "initial_evals": initial_evals,
             "candidate_evals": candidate_evals,
-            "level": control.level,
+            "level": effective_level,
             "preference": pref,
             "final_boss_combat_override": final_boss_override,
             "eval_limit": eval_limit,
@@ -3259,6 +3444,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             "search_before": pre_search["metrics"],
             "picked": chosen["metrics"],
             "search": search_meta,
+            "top_candidates": top_candidates,
         }
         if recursive_rounds > 0:
             result["first_search"] = first_search_entry["metrics"]
@@ -3413,6 +3599,11 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 return j, choice
         return None
 
+    def close(self):
+        worker = getattr(self, "_sim_worker", None)
+        if worker is not None:
+            worker.close()
+
     def layout(self, seat, incoming: int | None = None):
         q = seat.state.copy()
         raw_mid = str(q.get("map") or "")
@@ -3424,14 +3615,29 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("地图尚未确认，请在工作台选择本局地图后继续")
         if incoming is not None:
             q["field_uid"] = incoming
+        uabq_prefs = self._read_uabq_policy_prefs()
+        manual_boss_id, manual_boss_active = self._resolve_effective_boss_id(q.get("round"), prefs=uabq_prefs)
+        if manual_boss_active and manual_boss_id:
+            q["boss"] = manual_boss_id
+            q["_boss_override"] = True
+            self._layout_live_context["boss_id"] = manual_boss_id
+            self._layout_live_context["boss_override_active"] = True
+        reposition_mode = normalize_layout_reposition_mode(uabq_prefs.get("layout_reposition_mode"))
+        boss_wave = self._is_boss_wave(q)
+        boss_deep_active = bool(uabq_prefs.get("boss_deep_search", True) and boss_wave)
+        requested_backend = normalize_sim_rerank_backend(uabq_prefs.get("sim_rerank_backend"))
+        active_boss_id = normalize_boss_override_id(q.get("boss") or self._layout_live_context.get("boss_id"))
         defer_on = seat.layout_control.defer_placement_enabled()
         deferred_cells = frozenset(self._deferred_field_cells) if (incoming is None and defer_on) else frozenset()
         deferred_this_round = bool(deferred_cells)
+        free_reposition = deferred_this_round or should_zero_reposition_penalties(
+            reposition_mode, round_num=int(q.get("round") or 0), is_boss_wave=boss_wave
+        )
         if self.variant in (STABLE_ID, *BUNDLED_POLICIES, *NATIVE_CARRY_IDS, *UNIFIED_IDS, *COMMUNITY_NATIVE_IDS):
             q.update(
-                move_penalty=0.0 if deferred_this_round else STABLE_MOVE_PENALTY,
-                turn_penalty=0.0 if deferred_this_round else STABLE_TURN_PENALTY,
-                cycle_penalty=0.0 if deferred_this_round else STABLE_CYCLE_PENALTY,
+                move_penalty=0.0 if free_reposition else STABLE_MOVE_PENALTY,
+                turn_penalty=0.0 if free_reposition else STABLE_TURN_PENALTY,
+                cycle_penalty=0.0 if free_reposition else STABLE_CYCLE_PENALTY,
                 include_current=True,
                 match_identical=True,
                 incremental_field=True,
@@ -3442,7 +3648,7 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             from .alphaark_v040 import layout_options, layout_note
             options, skipped = layout_options(seat.layout_control, q, started)
             q.update(options)
-        reply = self.runner.request("layout", q)
+        reply = self.runner.request("layout", self._strip_internal_state_keys(q))
         if options is not None:
             reply["prep_note"] = layout_note(options, reply, skipped)
             reply["prep_simulated"] = options["trial"] or options["search"]
@@ -3450,14 +3656,41 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         occupied = {tuple(p["cell"]) for p in q["board"]} if incoming is not None else set()
         mp = self.env.catalog.maps[q["map"]]
         allowed = {(c, r) for c, r, _ in q["tiles"]}
+        current_plan = self._layout_current_board_plan(seat, allowed) if incoming is None else None
         self.last_layout_rerank = None
         unit_cache: dict[int, Any] = {}
-        if (incoming is None and self.enable_battle_sim_rerank and not self._uses_v040
-                and self.variant in (ID, RAIN_ID, "solo20", *BUNDLED_POLICIES, *NATIVE_CARRY_IDS, *UNIFIED_IDS)):
+        if incoming is None and self.enable_battle_sim_rerank and not self._uses_v040:
+            actual_backend = requested_backend
+            fallback_reason = ""
             try:
-                meta = self._rerank_layout_candidates(
-                    seat, reply, mp, started=started, unit_cache=unit_cache, deferred_cells=deferred_cells
-                )
+                if requested_backend == "python":
+                    meta = self._rerank_layout_candidates(
+                        seat, reply, mp, started=started, unit_cache=unit_cache,
+                        deferred_cells=deferred_cells, boss_deep_search=boss_deep_active,
+                    )
+                    actual_backend = "python"
+                else:
+                    from .rust_sim_search import rerank
+                    try:
+                        meta = rerank(
+                            self, seat, q, reply, mp, started, unit_cache,
+                            boss_deep_search=boss_deep_active,
+                        )
+                        actual_backend = "rust"
+                    except Exception as exc:
+                        meta = None
+                        fallback_reason = f"{type(exc).__name__}: {exc}"
+                        reply["rust_fallback"] = fallback_reason
+                    if meta is None:
+                        if not fallback_reason:
+                            fallback_reason = "owner_lock" if reply.get("owner_lock") else "rust_unavailable"
+                        meta = self._rerank_layout_candidates(
+                            seat, reply, mp, started=started, unit_cache=unit_cache,
+                            deferred_cells=deferred_cells, boss_deep_search=boss_deep_active,
+                        )
+                        actual_backend = "python_fallback"
+                        if isinstance(meta, dict) and meta.get("used") and fallback_reason != "owner_lock":
+                            reply["rust_fallback"] = fallback_reason
             except Exception as exc:
                 meta = {
                     "used": False,
@@ -3465,10 +3698,22 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                     "error": f"{type(exc).__name__}: {exc}",
                 }
             if meta is not None:
+                if meta.get("used"):
+                    meta = normalize_layout_rerank_summary(
+                        meta,
+                        backend=actual_backend,
+                        requested_backend=requested_backend,
+                        fallback_reason=fallback_reason,
+                        boss_deep_search=boss_deep_active,
+                        reposition_mode=reposition_mode,
+                        boss_id=active_boss_id,
+                        is_boss_wave=boss_wave,
+                    )
                 self.last_layout_rerank = meta
                 reply["sim_rerank"] = meta
         if (incoming is None
                 and self.variant == SIRACUSA_V23_ID
+                and (self.last_layout_rerank or {}).get("reason") != "interrupted_or_reserve"
                 and 1 <= int(q.get("round") or 0) <= SIRACUSA_FRONT_LAST
                 and reply.get("plan")
                 and "front" not in reply):
@@ -3534,6 +3779,29 @@ class AlphaArkBrain(OnnxStrongholdBrain):
             raise AlphaArkError("摆位结果缺少干员，已终止拖动")
         self._placed = tuple(placed)
         self.last_layout = reply
+        if (
+            incoming is None
+            and (self.last_layout_rerank or {}).get("reason") != "interrupted_or_reserve"
+        ):
+            try:
+                from .layout_review import record_layout_turn
+
+                rerank_meta = self.last_layout_rerank if isinstance(self.last_layout_rerank, Mapping) else {}
+                last_dec = getattr(self, "last_decision", None)
+                uabq_diag = last_dec.get("uabq_gf") if isinstance(last_dec, Mapping) else None
+                record_layout_turn(
+                    brain=self,
+                    seat=seat,
+                    q=q,
+                    current_plan=current_plan,
+                    reply=reply,
+                    placed=placed,
+                    mp=mp,
+                    candidates_pool=rerank_meta.get("top_candidates"),
+                    uabq_diag=uabq_diag,
+                )
+            except Exception:
+                pass
         return reply
 
     def _candidate(self, row, seat, st, locked, blocked, auto_equip, rejected_equips=(), *, check_only=False, record_deferred=True):
@@ -3779,9 +4047,9 @@ class AlphaArkBrain(OnnxStrongholdBrain):
         if self._uses_v040 and not preview and getattr(self, "_swap_plan", None):
             from .alphaark_swaps import finish_step
             return finish_step(self, seat, st, locked, blocked)
-        rank_state = seat.state
+        rank_state = self._strip_internal_state_keys(seat.state)
         if self.variant == STABLE_ID and STABLE_NO_LINK:
-            rank_state = {**seat.state, "no_link": True}
+            rank_state = {**rank_state, "no_link": True}
         result = self.runner.request("rank", rank_state)
         if result.get("phase") != ("offer" if seat.state["promo"] else "econ"):
             raise AlphaArkError("当前商店与模型的决策阶段不符")
@@ -3870,6 +4138,8 @@ class AlphaArkBrain(OnnxStrongholdBrain):
                 rank=i + 1, logit=float(row["logit"]), value=float(result["value"]),
                 phase=result["phase"], tokens=result["tokens"], engine=self.variant,
             )
+            if isinstance(result.get("uabq_gf"), Mapping):
+                self.last_decision["uabq_gf"] = dict(result["uabq_gf"])
             if (first and not preview and not seat.state["promo"]
                     and ACT_REFRESH not in blocked and "shop" not in locked
                     and any(r["kind"] == "refresh" for r in ranked[:first])):

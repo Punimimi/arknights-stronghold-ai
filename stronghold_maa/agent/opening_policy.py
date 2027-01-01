@@ -14,10 +14,28 @@ from .model_router import (
 )
 
 
-@lru_cache(maxsize=1)
+_CATALOG_CACHE: tuple[tuple, dict] | None = None
+
+
+def clear_opening_policy_cache() -> None:
+    """Clear the cached strategy catalog view."""
+    global _CATALOG_CACHE
+    _CATALOG_CACHE = None
+
+
 def _catalog():
+    global _CATALOG_CACHE
     from .strategy_catalog import load_strategy_catalog
-    return {s.id: s for s in load_strategy_catalog()}
+    entries = load_strategy_catalog()
+    cached = _CATALOG_CACHE
+    if cached is not None and cached[0] is entries:
+        return cached[1]
+    mapping = {s.id: s for s in entries}
+    if isinstance(entries, tuple):
+        _CATALOG_CACHE = (entries, mapping)
+    else:
+        _CATALOG_CACHE = None
+    return mapping
 
 
 def all_openings(seed: Iterable[str]) -> tuple[str, ...]:

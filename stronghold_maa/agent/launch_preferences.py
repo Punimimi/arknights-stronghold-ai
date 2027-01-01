@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from .generic_adb import local_address
+from .model_registry import normalize_model_id
 from .runtime import control_lock, write_control
 
 _CHOICES = {
@@ -50,7 +51,9 @@ def launch_choices(data) -> dict:
         elif k in _SWITCHES and isinstance(v, bool):
             settings[k] = v
         elif k in ("lastModelId", "lastSoloModelId", "lastCoopModelId") and _model_id(v):
-            settings[k] = v
+            settings[k] = normalize_model_id(v)
+        elif k == "routeFallbackModel" and _name(v):
+            settings[k] = normalize_model_id(v)
         elif k in _NAMES and _name(v):
             settings[k] = v
         elif k == "modelPriority" and isinstance(v, list):
@@ -59,8 +62,13 @@ def launch_choices(data) -> dict:
         elif k == "avoid" and isinstance(v, list):
             settings[k] = _names(v)
         elif k == "coopCustomFallbacks" and isinstance(v, dict):
-            settings[k] = {bucket: _names(ids) for bucket, ids in list(v.items())[:16]
-                           if _model_id(bucket) and bucket and isinstance(ids, list)}
+            buckets = {}
+            for bucket, ids in list(v.items())[:16]:
+                if _model_id(bucket) and bucket and isinstance(ids, list):
+                    norm_bucket = normalize_model_id(bucket)
+                    if norm_bucket not in buckets or bucket == norm_bucket:
+                        buckets[norm_bucket] = _names(ids)
+            settings[k] = buckets
         elif k in ("adbAddress", "ldAddress") and isinstance(v, str):
             # 与启动、接管使用同一套本机地址规则，保留用户输入的端口简写。
             try:

@@ -83,6 +83,6 @@
   el('gpuSave').addEventListener('click',()=>submit('save'));
   el('gpuTest').addEventListener('click',()=>submit('test'));
   new MutationObserver(load).observe(dlg,{attributes:true,attributeFilter:['open']});
-  el('gpuPanel').addEventListener('toggle',()=>{if(el('gpuPanel').open) load();});
+  document.addEventListener('settings-category-change', e => { if (e.detail?.category === 'secGpu') load(); });
   load();
 })();

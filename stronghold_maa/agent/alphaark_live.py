@@ -128,6 +128,10 @@ class AlphaArkTurn(ShopActionVerifier):
         self.ended = False
         self._layout_review_pending = False
         self._layout_moved = False
+        self._pre_ready_shop_verified = False
+        self._pre_ready_shop_rechecks = 0
+        self._summon_deployed_this_turn = 0
+        self._failed_summon_slots: set[int] = set()
         self._last_offer = None
         self._preview = None
         self._resolved = set()
@@ -176,12 +180,14 @@ class AlphaArkTurn(ShopActionVerifier):
             str(getattr(getattr(self.brain, "env", None), "strategy_id", "") or "").strip(),
         )
 
-    def _skill_control_ok(self, st, *, preview=False) -> bool:
+    def _skill_control_ok(self, st, *, preview=False, require_rule_fallback: bool = True) -> bool:
         if preview or getattr(self.actor, "dry_run", False) is True:
             return False
         control = self.owner.read_manual_control()
+        if require_rule_fallback and not control.get("auto_commander_skill", False):
+            return False
         return bool(
-            control.get("auto_commander_skill", True) and not control.get("pending_commands")
+            not control.get("pending_commands")
             and not control.get("paused") and not control.get("control_unavailable")
             and not any(getattr(st, k, False) for k in ("is_battle", "is_ready", "is_spectating", "in_promo_pick",
                                                        "upgrade_pending", "promo_picked", "shop_layout_conflict"))
@@ -235,6 +241,7 @@ class AlphaArkTurn(ShopActionVerifier):
         self._reviewed_slots.clear()
         self._roster_details.clear()
         self._layout_review_pending = False
+        self._pre_ready_shop_verified = False
         if shop_changed:
             self.owner._invalidate_after_recruitment_use(spec.strategy_id)
             self.owner._invalidate_free_refresh_cache()
@@ -337,8 +344,8 @@ class AlphaArkTurn(ShopActionVerifier):
         if not target:
             return False
         if sid == GAIN.strategy_id:
-            # 无主动技动作头的模型在结束采购时也可利用获得时特质，保留铃兰原回执通道。
-            if self._use_strategy_skill(target, st, img):
+            # 无主动技动作头的模型在结束采购时也可利用获得时特质，保留铃兰原回执通道（受纯规则兜底开关控制）。
+            if self._use_strategy_skill(target, st, img, model_native=False):
                 self._skill_sent(spec, st, target, shop_changed=True)
             return True
 
@@ -1526,7 +1533,7 @@ class AlphaArkTurn(ShopActionVerifier):
             self._strategy_skill_spent_round == round_token
             or self._strategy_skill_attempts >= GAIN.max_retries_per_round
         )
-        band_gain_active = self._is_band_gain_active() and (preview or self._skill_control_ok(st))
+        band_gain_active = self._is_band_gain_active() and (preview or self._skill_control_ok(st, require_rule_fallback=False))
         st_for_observe = st
         if self._pending_gain and self._pending_gain.command is not None:
             # Only a fresh report that still shows a charge permits a retry.
@@ -1705,6 +1712,7 @@ class AlphaArkTurn(ShopActionVerifier):
             self._finish_purchase(seat, choice.label, review=bool(threshold))
             return Step()
         self._layout_review_pending = False
+        self._pre_ready_shop_verified = False
         if choice.kind in ("buy", "offer"):
             return self._purchase(choice, img, blocked)
         step = Step()
@@ -1745,7 +1753,7 @@ class AlphaArkTurn(ShopActionVerifier):
         elif choice.kind == "link":
             brain.record("link", uid=choice.raw["source"], dest=choice.raw["target"])
         elif choice.kind == "strategy_skill":
-            ok = self._use_strategy_skill(seat.identity(choice.raw["target_uid"]), st, img)
+            ok = self._use_strategy_skill(seat.identity(choice.raw["target_uid"]), st, img, model_native=True)
             self._verified_details.clear()
             self._reviewed_slots.clear()
             if not ok:
@@ -1755,6 +1763,67 @@ class AlphaArkTurn(ShopActionVerifier):
         self.actions.append(choice.label)
         self._snapshot("AlphaArk 已执行 · " + choice.label)
         return step
+
+    def _deploy_live_bench_summons(self) -> int:
+        """干员最终摆位彻底完成后，免费部署待部署区召唤物（严守 >=8s / 单回合<=3只 / 弹回<=2次 / 不污染干员表）。"""
+        o = self.owner
+        if (
+            self.actor is None
+            or getattr(self.actor, "dry_run", False)
+            or not getattr(o, "live_bench_summon_slots", None)
+            or self._summon_deployed_this_turn >= 3
+        ):
+            return 0
+        if self._out_of_reposition_time():
+            return 0
+        prep = self.coop_prep
+        if prep is not None and prep.known_start:
+            budget = prep.status(time.monotonic(), is_alphaark=True)
+            if float(budget.get("remaining_sec", 999.0)) < 8.0:
+                return 0
+        eligible_slots = [
+            int(s) for s in sorted(o.live_bench_summon_slots.keys())
+            if int(s) not in self._failed_summon_slots
+        ]
+        if not eligible_slots:
+            return 0
+        dep = self._deployment()
+        if getattr(dep, "shared_only", False):
+            return 0
+        before_summons = dict(o.summon_board_cells)
+        occ_now = list(getattr(o, "_last_detected_bench_occ", ()) or ())
+        for s in eligible_slots:
+            if s not in occ_now:
+                occ_now.append(s)
+        # 临时剔除本回合已弹回失败的槽位，避免重复无效拖动
+        saved_failed: dict[int, dict] = {}
+        for fs in list(self._failed_summon_slots):
+            if fs in o.live_bench_summon_slots:
+                saved_failed[fs] = o.live_bench_summon_slots.pop(fs)
+        try:
+            rem_cap = max(0, 3 - self._summon_deployed_this_turn)
+            dep_cnt, _, _ = o._deploy_bench_summons(
+                self.actor,
+                self.brain,
+                safe_fallback_cells=[],
+                cur_occ=occ_now,
+                shop_expanded=bool(getattr(dep, "expanded", False)),
+                dry_run=False,
+                max_summons=rem_cap,
+                deployment=dep,
+            )
+        finally:
+            for fs, fmeta in saved_failed.items():
+                o.live_bench_summon_slots.setdefault(fs, fmeta)
+        # 对尝试过但未落盘成功的槽位记入本回合失败集合，防止死循环重试
+        if dep_cnt == 0 and o.summon_board_cells == before_summons:
+            self._failed_summon_slots.update(eligible_slots)
+        elif dep_cnt > 0:
+            self._summon_deployed_this_turn += int(dep_cnt)
+            self.actions.append(f"免费部署召唤物 ×{dep_cnt}")
+            self._snapshot(f"AlphaArk · 召唤物部署 ×{dep_cnt}")
+            _safe_print(f"  [召唤物部署完成] AlphaArk 终局摆位后免费部署 {dep_cnt} 个召唤物上场")
+        return int(dep_cnt)
 
     def _finish_purchase(self, seat, label: str, *, review: bool = False) -> None:
         """Only a model end decision can initiate the normal ready sequence."""
@@ -1773,6 +1842,49 @@ class AlphaArkTurn(ShopActionVerifier):
                 self._layout_review_pending = True
                 _safe_print(f"  [摆位复核] R{seat.state['round']} 已换位，按实落棋盘重新决策")
                 self._snapshot("AlphaArk · 换位后重新决策")
+                return
+        # 严格在干员最终摆位/换位彻底完成后、就绪前最后一步执行待部署区召唤物免费部署
+        dep_sum_cnt = self._deploy_live_bench_summons()
+
+        # 确认准备前强制要求：必须在商店展开状态下完成一次识别，核实是否还需要继续操作
+        prep = self.coop_prep
+        coop_low_time = bool(
+            prep is not None and prep.known_start
+            and float(prep.status(time.monotonic(), is_alphaark=True).get("remaining_sec", 999.0)) < 3.5
+        )
+        if (
+            not self._pre_ready_shop_verified
+            and self._pre_ready_shop_rechecks < 2
+            and not coop_low_time
+            and self.actor is not None
+            and not getattr(self.actor, "dry_run", False)
+        ):
+            shop_vis_open = False
+            try:
+                shop_vis_open = self.current(wait_expand=True) is not None
+            except _RestPhaseEnded:
+                self.actions.append(label)
+                self.ended = True
+                return
+            except AlphaArkError:
+                shop_vis_open = False
+            need_rescan = (
+                (not shop_vis_open)
+                or (not bool(getattr(self.st, "shop_expanded", True)))
+                or self._layout_moved
+                or dep_sum_cnt > 0
+            )
+            self._pre_ready_shop_verified = True
+            if need_rescan:
+                if not shop_vis_open and hasattr(self.actor, "ensure_shop_open"):
+                    self.actor.ensure_shop_open(False)
+                self._pre_ready_shop_rechecks += 1
+                self._layout_review_pending = True
+                _safe_print(
+                    f"  [准备前展开复核] R{seat.state['round']} 已确保商店展开，"
+                    "重新做一次全量识别确认是否需要继续操作"
+                )
+                self._snapshot("AlphaArk · 准备前展开商店复核")
                 return
         self.actions.append(label)
         self.ended = True
@@ -2366,13 +2478,14 @@ class AlphaArkTurn(ShopActionVerifier):
         _safe_print(f"  [御守之力] R{st.round_num} 已确认施放，目标「{pending.target}」，{reason}")
         return True
 
-    def _use_strategy_skill(self, tgt: dict, st, img=None) -> bool:
+    def _use_strategy_skill(self, tgt: dict, st, img=None, *, model_native: bool = True) -> bool:
         """拖拽后先等本席位回执。下一次模型决策前仍可接收晚到的确认。"""
         o = self.owner
         round_token = o._state_round_token(st)
         self._sync_strategy_skill_round(round_token)
         self.check()
-        if (not round_token or not self._skill_control_ok(st) or self._strategy_skill_spent_round == round_token
+        if (not round_token or not self._skill_control_ok(st, require_rule_fallback=not model_native)
+                or self._strategy_skill_spent_round == round_token
                 or self._strategy_skill_attempts >= GAIN.max_retries_per_round
                 or self._active_strategy_id(st) != GAIN.strategy_id
                 or st.is_battle or st.is_ready or st.in_promo_pick
@@ -2388,7 +2501,7 @@ class AlphaArkTurn(ShopActionVerifier):
             return False
         icon = None if command else GainIcon.ready(o.vision, img, self.k)
         pending = _PendingGain(command, icon, tgt["name"], getattr(packet, "strategy_command_seq", 0))
-        o._check_auto_input("auto_commander_skill")
+        o._check_auto_input(None if model_native else "auto_commander_skill")
         if not perform(self.actor, GAIN, tgt, expanded=bool(st.shop_expanded)):
             raise AlphaArkError("主动技目标位置无效")
         self._pending_gain = pending
@@ -2673,7 +2786,7 @@ class AlphaArkTurn(ShopActionVerifier):
             return
         if isinstance(seat, Seat):
             seat.layout_control.turn_started = self.turn_started_mono
-            if (seat.layout_control.is_coop and getattr(self.brain, "_uses_v040", False)
+            if (seat.layout_control.is_coop
                     and (self.coop_prep is None or not self.coop_prep.known_start)):
                 seat.layout_control.turn_started = None
         layout = self.brain.layout(seat)

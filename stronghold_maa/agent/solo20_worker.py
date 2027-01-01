@@ -22,6 +22,13 @@ ENEMY_SCALE = (
 )
 
 
+def _validate_slot(raw, size: int, field: str, key: str = "slot") -> int:
+    if type(raw) is not int or not (0 <= raw < size):
+        bounds = f"0..{size - 1}" if size > 0 else "空"
+        raise ValueError(f"Solo20 {field} 槽位越界：{key}={raw!r}（有效范围 {bounds}）")
+    return raw
+
+
 class Solo20Engine:
     def __init__(self, root: Path, bond: str, difficulty_mode: str = "mode_single_20"):
         self.default_mode = solo20_difficulty(difficulty_mode)
@@ -99,18 +106,24 @@ class Solo20Engine:
             match["sp"] = {"cards": q["cards"]}
         hand, temp = [None] * 10, [None] * 5
         for piece in q.get("bench", ()):
-            hand[piece["slot"]] = self._piece(piece)
+            slot = _validate_slot(piece.get("slot"), len(hand), "bench")
+            hand[slot] = self._piece(piece)
         for item in q.get("bag", ()):
-            temp[4 - item["slot"]] = self._piece(item, "item")
+            slot = _validate_slot(item.get("slot"), len(temp), "bag")
+            temp[4 - slot] = self._piece(item, "item")
         full_hand = len(q.get("bench", ())) + len(q.get("unknown_bench", ())) >= 10
         full_bag = len(q.get("bag", ())) + len(q.get("unknown_bag", ())) >= 5
-        slots = [None] * q.get("width", 0)
+        width = q.get("width", 0)
+        if type(width) is not int or width < 0:
+            raise ValueError(f"Solo20 shop 宽度无效：width={width!r}")
+        slots = [None] * width
         for row in q.get("shop", ()):
             kind = "item" if row["kind"] == "equipment" else "chess"
             price = 0 if phase == "offer" else row.get("price")
             if phase == "econ" and (price is None or (full_bag if kind == "item" else full_hand)):
                 continue
-            slots[row["idx"]] = dict(kind=kind, id=self._id(kind, row), price=price)
+            idx = _validate_slot(row.get("idx"), width, "shop", "idx")
+            slots[idx] = dict(kind=kind, id=self._id(kind, row), price=price)
         if phase == "econ" and q.get("shop") and not any(slots) and not (full_hand or full_bag):
             raise ValueError("Solo20 未确认商品价格，停止采购并等待复核")
         shop = dict(level=q["level"], frozen=bool(q.get("frozen")), freeRefreshes=q.get("free", 0),

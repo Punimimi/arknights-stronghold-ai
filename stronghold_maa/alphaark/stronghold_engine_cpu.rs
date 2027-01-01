@@ -59,6 +59,13 @@ fn config() -> Result<(String, Profile)> {
     if coop {
         args.pop();
     }
+    if args == ["--sim-only"] && !legacy {
+        let spec: Value = serde_json::from_str(PROFILES).map_err(|e| e.to_string())?;
+        let key = spec["profiles"]["alphaark_v040"].as_str().ok_or("missing rules")?;
+        let mut cfg: Profile = serde_json::from_value(spec["compatibility"][key].clone()).map_err(|e| e.to_string())?;
+        cfg.coop = coop;
+        return Ok(("sim-only".into(), cfg));
+    }
     let meta = Path::new("engine_profile.json");
     let supplied: Option<Value> = if meta.try_exists().map_err(|e| e.to_string())? {
         if !meta.is_file()
@@ -121,12 +128,12 @@ fn run() -> Result<()> {
         }
     }
     let (id, cfg) = config()?;
-    let engine = match cfg.arch.as_str() {
+    let engine = if id == "sim-only" { standard::simulation(&cfg)? } else { match cfg.arch.as_str() {
         "attention" => standard::open(&cfg)?,
         "conditional" => conditional::open(&cfg)?,
         "ops15" => ops15::open(&cfg)?,
         _ => return Err("没有此网络架构".into()),
-    };
+    }};
     let mut protocol = sbp::Session::default();
     let mut input = io::stdin().lock();
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -145,11 +152,11 @@ fn run() -> Result<()> {
         let result = serde_json::from_slice(&buf)
             .map_err(|e| e.to_string())
             .and_then(|q: Value| {
-                if protocol.started || q["protocol"] == "sbp:1" {
+                if id != "sim-only" && (protocol.started || q["protocol"] == "sbp:1") {
                     return protocol.handle(&q, &id, &cfg, &engine);
                 }
                 let mut value = engine(&q)?;
-                if q["op"] == "status" {
+                if q["op"] == "status" && id != "sim-only" {
                     value["unified"] = json!(1);
                     value["legacy"] = json!(cfg.legacy);
                     value["profile_id"] = json!(id);

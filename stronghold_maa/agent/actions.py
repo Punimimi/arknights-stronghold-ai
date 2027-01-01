@@ -45,6 +45,7 @@ class ActionTimings:
     action_interval_ms: int = 90
     max_sell_retries: int = 3
     refresh_key_hold_ms: int | None = None
+    click_hold_ms: int = 60
 
 
 # 联机紧凑时序：仅在联机模式启用，缩短轮询与动作间等待，同时保留完整买卖回执校验与防重买防误卖安全护栏
@@ -53,6 +54,7 @@ COOP_ACTION_TIMINGS = ActionTimings(
     sell_click_wait_ms=120,
     key_hold_ms=40,
     refresh_key_hold_ms=85,
+    click_hold_ms=55,
     post_buy_wait_ms=220,
     post_sell_wait_ms=180,
     post_refresh_wait_ms=220,
@@ -133,12 +135,50 @@ class NativeMaaActions:
         if not self.dry_run and ms > 0:
             time.sleep(ms / 1000.0)
 
-    def click(self, pt: PixelPoint, label: str = "") -> Any:
+    def click(self, pt: PixelPoint, label: str = "", hold_ms: int | None = None) -> Any:
+        """
+        发送原生点击（默认按住 click_hold_ms 毫秒后再抬起，降低 Win32 / Unity 0ms 瞬点吞触概率）。
+        当 hold_ms <= 0、仅原生 ADB Shell、控制器缺少分段触控接口，或非严格通道按下返回不支持时，
+        自动回退至单次 post_click；分段按下后在 finally 中兜底抬起，避免触控卡死。
+        """
         self.history.append(RecordedGesture("click", f"点击 {label} ({pt.x}, {pt.y})", (pt.x, pt.y)))
         if self.dry_run or self.ctrl is None:
             return
         self._check_input()
-        return self._touch("点击", self.ctrl.post_click, pt.x, pt.y)
+        effective_hold_ms = self.timings.click_hold_ms if hold_ms is None else hold_ms
+        has_split_touch = (
+            effective_hold_ms > 0
+            and not self._adb_shell_only
+            and callable(getattr(self.ctrl, "post_touch_down", None))
+            and callable(getattr(self.ctrl, "post_touch_up", None))
+        )
+        if not has_split_touch:
+            return self._touch("点击", self.ctrl.post_click, pt.x, pt.y)
+
+        strict = self._ldplayer_fine_touch or self._emulator_extras_touch
+        if not strict:
+            down = self.ctrl.post_touch_down(pt.x, pt.y)
+            waited = down.wait() if down is not None and hasattr(down, "wait") else None
+            if getattr(waited, "succeeded", None) is False or getattr(down, "succeeded", None) is False:
+                self._check_input()
+                return self._touch("点击", self.ctrl.post_click, pt.x, pt.y)
+
+        completed = False
+        up_job: Any = None
+        try:
+            # 即使按下作业未返回成功，设备也可能已收到按下，仍需尝试松手。
+            if strict:
+                self._touch("按下", self.ctrl.post_touch_down, pt.x, pt.y)
+            time.sleep(effective_hold_ms / 1000.0)
+            completed = True
+        finally:
+            try:
+                up_job = self._touch("抬起", self.ctrl.post_touch_up)
+            except Exception:
+                # 触控中断或人工接管时保留最初的异常。
+                if strict and completed:
+                    raise
+        return up_job
 
     def swipe(self, p0: PixelPoint, p1: PixelPoint, duration_ms: int = 340, label: str = "") -> None:
         self.history.append(

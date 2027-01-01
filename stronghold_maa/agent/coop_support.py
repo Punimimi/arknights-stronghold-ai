@@ -19,6 +19,7 @@ import numpy as np
 from .model_registry import (
     ALPHAARK_BLOODWOLF_ID, ALPHAARK_CARRY_V23_ID, CARRY_V4_PREFERRED, COMMUNITY_NATIVE_PREFERRED, NATIVE_IDS,
     UNIVERSAL_ALPHAARK_IDS as UNIVERSAL_ALPHAARK_IDS,  # legacy public import
+    normalize_model_id,
 )
 
 # Historical callers can still query the bundled ONNX whitelist. New ONNX
@@ -392,7 +393,7 @@ def default_coop_fallbacks_for_model(model_path: str) -> tuple[str, ...]:
 
 def _ranking_seed(model_path: str) -> tuple[str, ...]:
     """返回指定模型在联机模式下的默认有序策略表（全为已核实可用策略）。"""
-    low = str(model_path or "").strip().lower()
+    low = normalize_model_id(model_path).lower()
     if low in CARRY_V4_PREFERRED:
         preferred = CARRY_V4_PREFERRED[low]
         return preferred + tuple(band for band in COOP_ALPHAARK_DEFAULT_FALLBACKS if band not in preferred)

@@ -515,6 +515,16 @@ _CATALOG_CACHE: dict[_CacheKey, tuple[tuple[StrategyEntry, ...], dict[str, Strat
 def clear_strategy_catalog_cache() -> None:
     """清空策略目录缓存（主要用于测试切换临时数据目录）。"""
     _CATALOG_CACHE.clear()
+    seen_mods: set[int] = set()
+    pkg_mod = f"{__package__}.opening_policy" if __package__ else "opening_policy"
+    for mod_name in (pkg_mod, "agent.opening_policy", "stronghold_maa.agent.opening_policy"):
+        mod = sys.modules.get(mod_name)
+        if mod is None or id(mod) in seen_mods:
+            continue
+        seen_mods.add(id(mod))
+        clear_fn = getattr(mod, "clear_opening_policy_cache", None)
+        if callable(clear_fn):
+            clear_fn()
 
 
 def _load_catalog_bundle(

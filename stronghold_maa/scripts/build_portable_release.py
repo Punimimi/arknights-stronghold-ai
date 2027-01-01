@@ -1734,7 +1734,7 @@ def _stage_engine_source(repo: Path, stage: Path, inputs: Path | None) -> None:
     src = repo / "stronghold_maa"
     for name in ("README.md", "NOTICE.md", "upstream-NOTICE.md",
                  "stronghold_engine_cpu.rs", "sbp.rs", "engine_profiles.json", "gpu_bridge.rs",
-                 "prepfin_bridge.rs", *ADAPTERS.values()):
+                 "prepfin_bridge.rs", "candidate_search.rs", *ADAPTERS.values()):
         _copy_file(src / "alphaark" / name, maa / "alphaark" / name)
     for name in ("build_stronghold_engine.py", "verify_stronghold_engine.py", "prepare_alphaark040.py",
                  "export_gpu_encoder.py", "prepare_gpu_runtime.py", "verify_gpu_encoder.py"):
@@ -1933,7 +1933,7 @@ def audit_release_zip(
                         if (rule_name == "project_third_party_ref"
                                 and name == f"{package}/stronghold_maa/engine_build/build_stronghold_engine.py"
                                 and hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
-                                == "db57608e360af1869614eaac5b047d28aa01f4a649ea8909d8f39bc1dd58fa04"):
+                                == "15c01701e6ec807097f8ae07b9db26e33d2665dba32562aa4362f7af37d60c18"):
                             continue
                         # Two byte-identical public AlphaArk tables contain a literal
                         # 5090.4 DPS value and the original relative upstream reference.

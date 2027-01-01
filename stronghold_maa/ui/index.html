@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0d0e13" />
+  <meta name="theme-color" content="#0a0b10" />
   <title>卫戍助手 · 作战台</title>
   <style>html { color-scheme: dark; }</style>
   <link rel="stylesheet" href="/ui/components.css" />
@@ -16,8 +16,10 @@
   <link rel="stylesheet" href="/ui/program_updates.css" />
   <link rel="stylesheet" href="/ui/gpu.css" />
   <link rel="stylesheet" href="/ui/decision.css" />
+  <link rel="stylesheet" href="/ui/layout-review.css" />
+  <link rel="stylesheet" href="/ui/workbench-v2.css" />
 </head>
-<body>
+<body class="wb-v2">
   <a class="skip-link" href="#mainContent">跳至主内容</a>
 
   <header class="topbar">
@@ -32,10 +34,9 @@
 
       <nav class="page-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="工作区">
         <button id="tabMain" role="tab" aria-selected="true" focusgroupstart onclick="switchMainTab('main')"><i data-icon="terminal"></i>作战台</button>
-        <button id="tabPreset" role="tab" aria-selected="false" onclick="switchMainTab('preset')"><i data-icon="layers"></i>预设<span id="presetCountBadge">0</span></button>
-        <button id="btnRoiEditor" role="tab" aria-selected="false" onclick="switchMainTab('calibration')"><i data-icon="scan"></i>校准</button>
-        <button id="dtabEditor" role="tab" aria-selected="false" onclick="switchMainTab('editor')"><i data-icon="sliders"></i>纠错</button>
+        <button type="button" id="tabLayoutReview" role="tab" aria-selected="false" onclick="switchMainTab('review')"><i data-icon="eye"></i>摆位复盘</button>
         <button type="button" id="tabLeaderboard" role="tab" aria-selected="false" onclick="switchMainTab('leaderboard')"><i data-icon="medal"></i>榜单</button>
+        <button id="btnRoiEditor" role="tab" aria-selected="false" onclick="switchMainTab('calibration')"><i data-icon="scan"></i>校准</button>
       </nav>
 
       <div class="top-right">
@@ -46,150 +47,179 @@
           <button id="btnQuickPause" class="btn btn-xs btn-warn" onclick="toggleManualPause()" style="display:none">暂停接管</button>
           <button class="btn btn-danger btn-sm" id="topStop" onclick="stopTask()" hidden>停止</button>
         </div>
-        <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>程序更新</span></button>
-        <button class="icon-btn" id="openSettings" title="设备和偏好设置" aria-label="打开设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
+        <button type="button" id="btnOpenStrategyDrawer" class="btn btn-sm btn-halo-ghost" onclick="openStrategyDrawer()" title="盟约偏好、贪欲叠层、推演引擎与 12 项局内托管开关"><i data-icon="sliders"></i><span>策略与偏好</span></button>
+        <button type="button" id="openProgramUpdates" class="btn btn-sm" title="从 GitHub 选择程序版本" aria-label="程序更新"><i data-icon="refresh"></i><span>更新</span></button>
+        <button class="icon-btn" id="openSettings" title="系统设置（设备 · 抓包 · GPU · 模型库 · 维护）" aria-label="打开系统设置" onclick="openSettingsPanel()"><i data-icon="settings"></i></button>
       </div>
     </div>
   </header>
 
+  <!-- ==================== 分页 1：作战台（第一层高频主控 + 内嵌五页签态势台） ==================== -->
   <div id="panelMain" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabMain">
-    <main id="mainContent" class="layout">
-      <aside class="rail card" aria-label="任务配置与启动">
+    <main id="mainContent" class="layout wb-layout">
+      <!-- 左侧精炼发射台（仅保留开局高频 3 块 + 吸底启动锚点） -->
+      <aside class="rail card wb-rail" aria-label="任务配置与启动">
         <button id="toggleSetup" type="button" aria-expanded="false" onclick="toggleLaunchSettings()">
-          <i data-icon="sliders"></i>开局配置<span id="setupSummary"></span><i data-icon="right"></i>
+          <i data-icon="sliders"></i>开局控制<span id="setupSummary"></span><i data-icon="right"></i>
         </button>
-        <div id="launchSettings">
+
+        <div id="launchSettings" class="wb-rail-scroll">
+          <!-- 区块 1：运行模式 + 单人/联机 & 感知模式 -->
           <div class="rail-section">
             <div class="section-title">
-              <h2>开局配置</h2>
-              <button class="link device-link" onclick="openSettingsPanel()"><i data-icon="screen"></i><span id="deviceSummaryTxt">扫描设备</span><i data-icon="right"></i></button>
+              <h2>开局控制</h2>
+              <button type="button" class="link device-link" onclick="openSettingsPanel('secDevice')" title="配置模拟器与 PC 官服连接"><i data-icon="screen"></i><span id="deviceSummaryTxt">扫描设备</span><i data-icon="right"></i></button>
             </div>
             <div id="modeGrid" class="mode-grid" aria-label="运行模式">
               <button class="mode-opt active" data-mode="check" onclick="selectMode('check')"><i data-icon="scan"></i><b>画面自检</b><small>仅识别</small></button>
               <button class="mode-opt" data-mode="dry" onclick="selectMode('dry')"><i data-icon="eye"></i><b>演练预览</b><small>推演下一步</small></button>
               <button class="mode-opt" data-mode="single" onclick="selectMode('single')"><i data-icon="step"></i><b>单回合辅助</b><small>就绪前暂停</small></button>
-              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>遇障强制继续</small></button>
-              <button class="mode-opt" data-mode="advisor" onclick="selectMode('advisor')"><i data-icon="radar"></i><b>手操监听</b><small>仅提供预测和建议</small></button>
+              <button class="mode-opt" data-mode="auto" onclick="selectMode('auto')"><i data-icon="bolt"></i><b>自动托管</b><small>全程连打</small></button>
+              <button class="mode-opt" data-mode="advisor" onclick="selectMode('advisor')"><i data-icon="radar"></i><b>手操监听</b><small>仅提供预测与建议</small></button>
             </div>
 
-            <div class="perception-wrap">
+            <div class="wb-dual-seg">
+              <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
+                <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
+                <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机</button>
+              </div>
               <div id="perceptionSwitch" class="perception-switch" role="group" aria-label="感知模式">
                 <button type="button" id="btnPerceptOcr" class="perception-btn active" data-perception="ocr" aria-pressed="true" onclick="setPerceptionMode('ocr')">AI 识图</button>
                 <button type="button" id="btnPerceptPacket" class="perception-btn" data-perception="packet_fast" aria-pressed="false" onclick="setPerceptionMode('packet_fast')">抓包加速</button>
               </div>
-              <div id="packetSourceRow" class="packet-source-row" hidden>
-                <div id="packetEngineSwitch" class="packet-preset-switch packet-engine-switch" role="group" aria-label="抓包后端">
-                  <button type="button" class="packet-preset-btn active" data-packet-engine="native" aria-pressed="true" onclick="selectPacketEngine('native')">原生 · Python</button>
-                  <button type="button" class="packet-preset-btn" data-packet-engine="node" aria-pressed="false" onclick="selectPacketEngine('node')">Node.js · 实验</button>
-                </div>
-                <div id="packetProbeCard" class="packet-probe-card" aria-live="polite">
-                  <div class="packet-probe-head">
-                    <span class="packet-probe-title"><i class="packet-probe-dot"></i><span id="packetProbeBadge">自动监听 · TCP 6000–6009 / 6100–6109</span></span>
-                    <button type="button" id="btnProbeRefresh" class="packet-probe-refresh" onclick="probePacketEnvironment(true)" title="重新检测本机抓包网卡、Npcap 与 ETW 环境" aria-label="重新检测抓包环境">重检</button>
-                  </div>
-                  <div id="packetProbeSummary" class="packet-probe-summary">免填端口 · 进局自动识别 MuMu12 / PC 官服</div>
-                  <button type="button" id="btnNpcapHelp" class="packet-probe-refresh" hidden
-                          onclick="copyNpcapPage()" title="https://npcap.com/#download">复制 Npcap 官网地址</button>
-                </div>
-                <div id="packetPresetSwitch" class="packet-preset-switch" role="group" aria-label="实机抓包模式">
-                  <button type="button" id="btnPktAuto" class="packet-preset-btn active" data-packet-source="live://auto" aria-pressed="true" onclick="selectPacketLivePreset('live://auto')">自动 (推荐)</button>
-                  <button type="button" id="btnPktEtw" class="packet-preset-btn" data-packet-source="live://etw" aria-pressed="false" onclick="selectPacketLivePreset('live://etw')">ETW 全网卡</button>
-                  <button type="button" id="btnPktNpc" class="packet-preset-btn" data-packet-source="live://npcap" aria-pressed="false" onclick="selectPacketLivePreset('live://npcap')">Npcap</button>
-                </div>
-                <details id="packetAdvancedFold" class="packet-adv-fold">
-                  <summary class="packet-adv-summary">
-                    <span>高级源 / 离线回放</span>
-                    <span id="packetSourceTag" class="packet-adv-tag tnum">live://auto</span>
-                  </summary>
-                  <div class="packet-adv-body">
-                    <input type="text" id="inpPacketSource" autocomplete="off" spellcheck="false" placeholder="留空按上方模式自动监听，或填 pcap:// / replay:// / udp://" aria-label="抓包数据源地址" oninput="onPacketCustomSourceInput()" />
-                  </div>
-                </details>
-              </div>
-              <div id="packetStatusBar" class="packet-status-bar" hidden>
-                <span class="packet-status-left"><i class="packet-dot"></i><span id="packetStatusText" class="packet-status-txt">待命中</span></span>
-                <button type="button" id="btnFallbackOcr" class="btn btn-xs btn-warn" onclick="switchToOcrMode()" hidden>切回 AI 识图</button>
+            </div>
+
+            <div id="packetStatusBar" class="packet-status-bar wb-pkt-mini" hidden>
+              <span class="packet-status-left"><i class="packet-dot"></i><span id="packetStatusText" class="packet-status-txt">待命中</span></span>
+              <div class="wb-pkt-mini-actions">
+                <button type="button" class="wb-inline-link" onclick="openSettingsPanel('secPercept')" title="查看网卡探针、ETW/Npcap 与离线抓包源">详情 ›</button>
+                <button type="button" id="btnFallbackOcr" class="btn btn-xs btn-warn" onclick="switchToOcrMode()" hidden>切回识图</button>
               </div>
             </div>
+            <p class="field-hint wb-zone-note" id="zoneNote">从单人大厅开始。局内自动识别奖励选项。</p>
           </div>
 
-          <div class="rail-section launch-options">
+          <!-- 区块 2：主 AI 模型与思考/摆位偏好（合并原右栏模型与左栏思考滑条） -->
+          <div class="rail-section wb-model-sec">
             <div class="section-title">
-              <h2>开局方式</h2>
+              <h2>主模型与思考</h2>
+              <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>权重管理 ›</button>
             </div>
-            <div class="brain-zone-switch" id="brainZoneSwitch" role="group" aria-label="对局模式">
-              <button id="btnZoneSolo" class="brain-zone-btn active" data-zone="solo" aria-pressed="true" onclick="setBrainZone('solo')">单人</button>
-              <button id="btnZoneCoop" class="brain-zone-btn" data-zone="coop" aria-pressed="false" onclick="setBrainZone('coop')">联机</button>
-            </div>
-            <p class="field-hint" id="zoneNote">从单人大厅开始。局内自动识别奖励选项。</p>
-          </div>
-          <div class="rail-section launch-options">
-            <div class="section-title"><h2>操作偏好</h2></div>
-            <label class="repeat-row" for="chkAutoSellMuelsyse" style="margin-block:10px 2px" title="仅卖出刚买入或免费领取的缪尔赛思。抓包确认郁金香是她的补位时也卖出。保留已有干员和合成的精锐。">
-              <span><i data-icon="shop"></i>缪尔赛思买后即卖</span>
-              <small id="muelsyseHint">含免费领取</small>
-              <input type="checkbox" role="switch" id="chkAutoSellMuelsyse" checked aria-label="缪尔赛思买后即卖" aria-describedby="muelsyseHint" onchange="updateManualSetting({auto_sell_muelsyse: this.checked})" />
-            </label>
-            <label class="repeat-row" for="chkShadowContinueOnTimeout" title="抓包超时后只看一帧，按预计结果继续。本人回执到达即恢复同步。关闭后等待回执核实。">
-              <span><i data-icon="scan"></i>回执超时按影子继续</span>
-              <small id="shadowHint">可能与实机不同步</small>
-              <input type="checkbox" role="switch" id="chkShadowContinueOnTimeout" checked aria-describedby="shadowHint" onchange="updateManualSetting({shadow_continue_on_timeout: this.checked})" />
-            </label>
-            <label class="repeat-row" for="chkAutoRestartOnStall" title="实机操作长期无进展时重启助手并接回当前对局。暂停、停止和正常等待时不重启。">
-              <span><i data-icon="refresh"></i>卡住自动重启实机</span>
-              <small id="restartHint">保留对局记忆</small>
-              <input type="checkbox" role="switch" id="chkAutoRestartOnStall" checked aria-describedby="restartHint" onchange="updateManualSetting({auto_restart_on_stall: this.checked})" />
-            </label>
-            <label class="repeat-row" for="chkBlockRiskyFallbacks" title="识别或刷新异常时，只复核原动作，不改卖其他干员、不下人、不换穿装备。关闭影子继续时，抓包超时等待本人回执或下一回合。正常决策不受影响。">
-              <span><i data-icon="scan"></i>高危动作额外屏蔽</span>
-              <small id="riskyFallbackHint">异常时生效</small>
-              <input type="checkbox" role="switch" id="chkBlockRiskyFallbacks" checked aria-label="高危动作额外屏蔽" aria-describedby="riskyFallbackHint" onchange="updateManualSetting({block_risky_fallbacks: this.checked})" />
-            </label>
-            <label class="repeat-row sim-toggle" for="chkBattleSimRerank" title="开启后按下方档位优化摆位。AlphaArk 0.4.0 和幻雨 0.4.0 使用原生试打与搜索。">
-              <span><i data-icon="sliders"></i>摆位深度思考</span>
-              <input type="checkbox" role="switch" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />
-            </label>
-            <div class="sim-preference thinking-level">
-              <label for="battleSimLevel">思考档位</label>
-              <input id="battleSimLevel" type="range" min="0" max="3" step="1" value="0" aria-valuetext="自动" aria-describedby="thinkingNote" />
-              <div class="sim-marks">
-                <button type="button" data-level="auto" class="chosen">自动</button>
-                <button type="button" data-level="fast">快速</button>
-                <button type="button" data-level="balanced">均衡</button>
-                <button type="button" data-level="deep">深入</button>
+
+            <div class="wb-engine-model-row">
+              <div class="field" id="fieldBrainEngine">
+                <label for="selBrain">引擎</label>
+                <select id="selBrain" onchange="onBrainChange()">
+                  <option value="onnx">本地模型</option>
+                  <option value="astra">Astra 规则</option>
+                  <option value="nana">奈奈规则</option>
+                  <option value="mcp">外部大模型</option>
+                </select>
               </div>
-              <small id="thinkingNote" aria-live="polite">战斗推演按模式自动选择档位</small>
-            </div>
-            <div class="sim-preference" id="placementPreference">
-              <label for="selBattleSimPreference">摆位偏好</label>
-              <input id="selBattleSimPreference" type="range" min="0" max="2" step="1" value="1" aria-label="摆位偏好" aria-valuetext="均衡" aria-describedby="simPreferenceNote" />
-              <div class="sim-marks">
-                <button type="button" data-pref="combat">保血</button>
-                <button type="button" data-pref="balanced" class="chosen">均衡</button>
-                <button type="button" data-pref="stack">叠层</button>
+              <div class="field" id="fieldModel">
+                <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
+                <select id="selModel" onchange="onModelChange()">
+                  <option value="">正在读取本地 AI 列表…</option>
+                </select>
               </div>
-              <small id="simPreferenceNote">先保战果，再争取更多叠层</small>
+            </div>
+
+            <div class="row-2 wb-weight-subrow">
+              <div class="field" id="fieldEconomy" hidden>
+                <label for="selEconomy">经济权重</label>
+                <select id="selEconomy" onchange="weightChoiceChanged()"></select>
+              </div>
+              <div class="field" id="fieldPlacement" hidden>
+                <label for="selPlacement">摆位权重</label>
+                <select id="selPlacement" onchange="weightChoiceChanged()"></select>
+              </div>
+            </div>
+
+            <div id="alphaArkInlineCard" class="alphaark-inline-card wb-model-chip" style="display:none">
+              <div class="alphaark-inline-head">
+                <span id="alphaArkInlineTitle">本机模型</span>
+                <span id="alphaArkInlineState" class="alphaark-inline-state tnum">已就绪</span>
+              </div>
+              <details>
+                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">正在核对模型版本</summary>
+                <ul class="alphaark-inline-list">
+                  <li>单人和联机共用主模型与摆位选择。</li>
+                  <li>深度思考、子权重与盟约偏好可在「策略与偏好」中随时热调。</li>
+                </ul>
+              </details>
+              <div id="alphaArkInlineWarn" class="alphaark-inline-warn" style="display:none"></div>
+            </div>
+
+            <div id="mcpInlineCard" class="alphaark-inline-card wb-model-chip" hidden>
+              <div class="alphaark-inline-head">
+                <span>外部大模型接入</span>
+                <span id="mcpStatusBadge" class="alphaark-inline-state tnum">待启动</span>
+              </div>
+              <div id="mcpGuideCountTag" class="alphaark-inline-meta">内置图鉴与本地 BM25 攻略索引已就绪</div>
+              <div class="wb-mcp-btns">
+                <button type="button" class="btn btn-xs" onclick="openExternalDialog()">配置连接</button>
+                <button type="button" id="btnCopyMcpPrompt" class="btn btn-xs btn-primary" onclick="copyMcpAgentPrompt()">复制提示词</button>
+                <button type="button" id="btnImportMcpGuides" class="btn btn-xs" onclick="byId('mcpGuideFileInput').click()">导入攻略</button>
+                <input type="file" id="mcpGuideFileInput" accept=".json,.md,.txt" hidden onchange="onMcpGuideFilePicked(event)" />
+                <span id="mcpCopyStatus" class="field-hint" role="status" aria-live="polite"></span>
+              </div>
+              <textarea id="mcpPromptFallback" readonly hidden rows="3" aria-label="Agent 提示词手动复制框" class="wb-mcp-fallback"></textarea>
+            </div>
+
+            <div class="wb-thinking-card">
+              <label class="repeat-row sim-toggle wb-compact-toggle" for="chkBattleSimRerank" title="开启后按下方档位优化摆位。AlphaArk 0.4.0 和幻雨 0.4.0 使用原生试打与搜索。">
+                <span><i data-icon="sliders"></i>摆位深度思考</span>
+                <input type="checkbox" role="switch" id="chkBattleSimRerank" checked onchange="updateManualSetting({battle_sim_rerank: this.checked})" />
+              </label>
+
+              <div class="sim-preference thinking-level">
+                <div class="wb-slider-label-row">
+                  <label for="battleSimLevel">思考档位</label>
+                  <small id="thinkingNote" aria-live="polite">自动选择档位</small>
+                </div>
+                <input id="battleSimLevel" type="range" min="0" max="3" step="1" value="0" aria-valuetext="自动" aria-describedby="thinkingNote" />
+                <div class="sim-marks">
+                  <button type="button" data-level="auto" class="chosen">自动</button>
+                  <button type="button" data-level="fast">快速</button>
+                  <button type="button" data-level="balanced">均衡</button>
+                  <button type="button" data-level="deep">深入</button>
+                </div>
+              </div>
+
+              <div class="sim-preference" id="placementPreference">
+                <div class="wb-slider-label-row">
+                  <label for="selBattleSimPreference">摆位偏好</label>
+                  <small id="simPreferenceNote">先保战果，再争取叠层</small>
+                </div>
+                <input id="selBattleSimPreference" type="range" min="0" max="2" step="1" value="1" aria-label="摆位偏好" aria-valuetext="均衡" aria-describedby="simPreferenceNote" />
+                <div class="sim-marks">
+                  <button type="button" data-pref="combat">保血</button>
+                  <button type="button" data-pref="balanced" class="chosen">均衡</button>
+                  <button type="button" data-pref="stack">叠层</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
-        <div class="rail-section rail-bottom">
-          <div class="battle-actions" role="group" aria-label="战斗偏好">
-            <div class="section-title"><h2>战斗偏好</h2></div>
-            <button type="button" id="openEmotes" class="btn preference-entry" aria-haspopup="dialog" disabled><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 10v.5m7-.5v.5m-7 4q3.5 4 7 0"/></svg><span id="emoteCaption">自动表情</span><span id="emoteState" aria-hidden="true"></span><i data-icon="right"></i></button>
-            <button type="button" class="btn preference-entry" id="btnBondPrefs" aria-haspopup="dialog" aria-expanded="false" hidden>
-              <i data-icon="sliders"></i><span>盟约偏好</span><span id="bondSummary">模型决定</span><i data-icon="right"></i>
-            </button>
+
+        <!-- 常驻吸底启动锚点（高频循环开关 + 唯一亮赤红主行动按钮） -->
+        <div class="rail-section rail-bottom wb-rail-foot">
+          <div class="wb-loop-pair">
+            <label class="repeat-row wb-loop-pill" for="chkAutoNext" title="自动选策优先沿用上局实选。手选、锁定与联机自定义顺位优先。">
+              <div class="wb-loop-text">
+                <span>自动连打</span>
+                <small id="repeatHint">沿用上局策略</small>
+              </div>
+              <input type="checkbox" role="switch" id="chkAutoNext" name="auto_next" data-field="auto_next" checked aria-label="自动连打" aria-describedby="repeatHint" onchange="onAutoNextChange()" />
+            </label>
+            <label class="repeat-row wb-loop-pill badge-farm-row" for="chkFarmBadges" title="开启时同时打开自动连打和识图选策，彩标跳过，金标继续。">
+              <div class="wb-loop-text">
+                <span>自动刷角标</span>
+                <small id="badgeFarmHint">彩标跳过</small>
+              </div>
+              <input type="checkbox" role="switch" id="chkFarmBadges" name="farm_badges" data-field="farm_badges" aria-label="自动刷角标" aria-describedby="badgeFarmHint" onchange="onFarmBadgesChange()" />
+            </label>
           </div>
-          <label class="repeat-row" for="chkAutoNext">
-            <span><i data-icon="refresh"></i>自动连打</span>
-            <small id="repeatHint" title="自动选策优先沿用上局实选。手选、锁定与联机自定义顺位优先。">优先沿用上局策略</small>
-            <input type="checkbox" role="switch" id="chkAutoNext" name="auto_next" data-field="auto_next" checked aria-label="自动连打" aria-describedby="repeatHint" onchange="onAutoNextChange()" />
-          </label>
-          <label class="repeat-row badge-farm-row" for="chkFarmBadges" title="开启时同时打开自动连打和识图选策，彩标跳过，金标继续。对局中可单独关闭，下一次选策生效。">
-            <span><i data-icon="medal"></i>自动刷角标</span>
-            <small id="badgeFarmHint">彩标跳过，金标继续</small>
-            <input type="checkbox" role="switch" id="chkFarmBadges" name="farm_badges" data-field="farm_badges" aria-label="自动刷角标" aria-describedby="badgeFarmHint" onchange="onFarmBadgesChange()" />
-          </label>
           <div class="action-bar">
             <button id="btnStart" data-endpoint="/api/start" class="btn btn-primary" onclick="startTask()" disabled><i data-icon="play"></i><span id="startLabel">开始自检</span></button>
             <button id="btnStop" class="btn btn-danger" onclick="stopTask()" disabled><i data-icon="stop"></i>停止</button>
@@ -198,8 +228,10 @@
         </div>
       </aside>
 
-      <section class="monitor" aria-label="对局状态和实时日志">
-        <section class="session-strip card">
+      <!-- 右侧实时态势指挥主舞台 -->
+      <section class="monitor wb-stage" aria-label="对局态势与实时监控">
+        <!-- 顶部：能天使战术搭档与 5 项 KPI 态势条 -->
+        <section class="session-strip card wb-hero-strip">
           <div id="exusiaiMascotCard" class="exusiai-mascot-card mood-idle" aria-label="能天使战术搭档">
             <div class="exusiai-avatar-ring">
               <img id="exusiaiAvatarImg" class="exusiai-avatar-img" src="/api/theme-asset?name=exusiai_idle.png" alt="能天使 Q 版战术头像" width="52" height="52" data-mood="idle" onerror="onThemeImgError(this, 'exusiai_idle')" />
@@ -214,134 +246,38 @@
           </div>
           <div id="statusMetrics"></div>
         </section>
+
+        <section id="uabqLiveDiagBar" class="card uabq-diag-bar" aria-label="啊噗噜派与推演实时诊断" hidden></section>
         <div id="previewSlot"></div>
-        <section id="decisionSettings" class="card" aria-labelledby="decisionTitle">
-          <div class="decision-header">
-            <h2 id="decisionTitle">对局设置</h2>
-            <div class="decision-actions">
-              <button type="button" class="btn library-open" onclick="switchDockTab('model')"><i data-icon="layers"></i>模型库</button>
-              <button type="button" class="btn external-entry" id="btnExternalEntry" onclick="openExternalDialog()"><i data-icon="bolt"></i>外部大模型接入</button>
-            </div>
-          </div>
-          <div class="decision-body">
-            <p id="activeTaskSummary" class="task-context" role="status" hidden></p>
-            <p id="modelSelectionIssue" class="task-context warning" role="status" hidden></p>
-            <div class="setting-line">
-              <h3>模型与权重</h3>
-              <button id="btnWeights" class="link" type="button" onclick="openWeights()" hidden>查看与导入权重 <i data-icon="right"></i></button>
-            </div>
-            <div class="decision-grid">
-            <div class="field" id="fieldBrainEngine">
-              <label for="selBrain">推理引擎</label>
-              <select id="selBrain" onchange="onBrainChange()">
-                <option value="onnx">本地模型</option>
-                <option value="astra">Astra 规则脚本</option>
-                <option value="nana">奈奈规则脚本</option>
-                <option value="mcp">外部大模型 · MCP / API</option>
-              </select>
-            </div>
 
-            <div class="field" id="fieldModel">
-
-              <label id="lblModelSelect" for="selModel">通用 AI 模型</label>
-              <select id="selModel" onchange="onModelChange()">
-                <option value="">正在读取本地 AI 列表…</option>
-              </select>
-            </div>
-
-            <div class="field" id="fieldEconomy" hidden>
-              <label for="selEconomy">经济权重</label>
-              <select id="selEconomy" onchange="weightChoiceChanged()"></select>
-            </div>
-            <div class="field" id="fieldPlacement" hidden>
-              <label for="selPlacement">摆位权重</label>
-              <select id="selPlacement" onchange="weightChoiceChanged()"></select>
-            </div>
-            <div class="field" id="fieldDecisionMode">
-              <label for="selDecisionMode">
-                <span>决策模式</span>
-                <span id="decisionModeBadge" class="mode-badge is-model">纯模型</span>
-              </label>
-              <select id="selDecisionMode" onchange="onDecisionModeChange()">
-                <option value="model" selected>AI 原始决策（纯模型 · 仅校验）</option>
-                <option value="assisted">规则辅助模式（保留规则与偏好）</option>
-              </select>
-              <div id="decisionModeNote" class="field-hint">按模型评分选择合法动作，识别不确定时暂停。</div>
-            </div>
-
-            <div class="field" id="fieldRuleFocus" style="display:none">
-              <label for="selRuleFocus">目标阵营</label>
-              <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
-                <option value="">通才全自动</option>
-              </select>
-            </div>
-
-            <div id="mcpInlineCard" class="alphaark-inline-card" hidden>
-              <div class="alphaark-inline-head">
-                <span>外部大模型接入</span>
-                <span id="mcpStatusBadge" class="alphaark-inline-state tnum">待启动</span>
-              </div>
-              <div id="mcpGuideCountTag" class="alphaark-inline-meta">内置图鉴与本地 BM25 攻略索引已就绪</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
-                <button type="button" class="btn btn-xs" onclick="openExternalDialog()">配置连接</button>
-                <button type="button" id="btnCopyMcpPrompt" class="btn btn-xs btn-primary" onclick="copyMcpAgentPrompt()">复制 Agent 提示词</button>
-                <button type="button" id="btnImportMcpGuides" class="btn btn-xs" onclick="byId('mcpGuideFileInput').click()">导入攻略 (JSON/MD)</button>
-                <input type="file" id="mcpGuideFileInput" accept=".json,.md,.txt" hidden onchange="onMcpGuideFilePicked(event)" />
-                <span id="mcpCopyStatus" class="field-hint" role="status" aria-live="polite"></span>
-              </div>
-              <textarea id="mcpPromptFallback" readonly hidden rows="4" aria-label="Agent 提示词手动复制框" style="width:100%;margin-top:6px;font-size:12px"></textarea>
-            </div>
-
-            <div id="alphaArkInlineCard" class="alphaark-inline-card" style="display:none">
-              <div class="alphaark-inline-head">
-                <span id="alphaArkInlineTitle">本机模型</span>
-                <span id="alphaArkInlineState" class="alphaark-inline-state tnum">单人/联机就绪</span>
-              </div>
-              <details>
-                <summary id="alphaArkInlineMeta" class="alphaark-inline-meta tnum">正在核对模型版本</summary>
-                <ul class="alphaark-inline-list">
-                  <li>单人和联机共用模型与摆位选择。</li>
-                  <li>使用独立决策，启动前需关闭阵容预设。</li>
-                </ul>
-              </details>
-              <div id="alphaArkInlineWarn" class="alphaark-inline-warn" style="display:none"></div>
-            </div>
-            </div>
-            <div class="setting-line strategy-title"><h3>开局策略与地图</h3><button class="link" onclick="openSettingsPanel('avoidPanel')">避开阵营 <span id="avoidBadge"></span><i data-icon="right"></i></button></div>
-            <div class="opening-grid">
-            <div class="row-2 rail-row-2">
-              <div class="field">
-                <label for="selStrategy">开局策略</label>
-                <select id="selStrategy" onchange="onStrategyChange()">
+        <!-- 中上部：极简单行「开局策略」战术控制带（移除 4 项无用自动识别覆盖项，空间全让给实时态势台） -->
+        <section id="decisionSettings" class="card wb-strategy-ribbon" aria-labelledby="decisionTitle">
+          <div class="wb-ribbon-row">
+            <div class="wb-ribbon-left">
+              <h2 id="decisionTitle" class="wb-ribbon-title">开局策略</h2>
+              <div class="wb-ribbon-select">
+                <select id="selStrategy" aria-label="开局策略" onchange="onStrategyChange()">
                   <option value="">自动识图选策</option>
                 </select>
               </div>
-              <div class="field">
-                <label for="selMap">本局地图</label>
-                <select id="selMap" onchange="onSelMapChange()">
-                  <option value="">自动识别</option>
-                </select>
-              </div>
-            </div>
-            <div class="row-2 rail-row-2" id="openingRouteRow">
-              <div class="field" id="fieldTargetBond">
-                <label for="selTargetBond">目标主盟约</label>
-                <select id="selTargetBond" onchange="onTargetBondChange()" title="出现 1/3 盟约组时优先保留目标。">
-                  <option value="">自动（模型决定）</option>
-                </select>
-              </div>
-            </div>
-            <div class="opening-switches">
-              <label id="lockStrategyWrap" style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px">
+              <label id="lockStrategyWrap" class="wb-lock-inline" title="锁定手选策略，不可用时暂停">
                 <input type="checkbox" id="chkLockStrategy" onchange="onLockStrategyChange()" />
-                <span id="lockStrategyLabel">锁定手选策略，不可用时暂停</span>
+                <span id="lockStrategyLabel">锁定策略</span>
               </label>
-              <div class="handoff-line"><label id="handoffWrap" title="偏好已全部被禁或被占用时，按启用顺位匹配本机已安装的模型。新对局恢复首选。">
-                <input id="chkModelHandoff" type="checkbox" checked onchange="saveCoopUiPrefs()" />
-                偏好被禁时自动换模型
-              </label><button id="btnPriority" type="button" class="link" onclick="openPriority()">调整顺位 ›</button></div>
+              <span id="activeTaskSummary" class="wb-inline-ctx" role="status" hidden></span>
+              <span id="modelSelectionIssue" class="wb-inline-ctx is-warn" role="status" hidden></span>
             </div>
-            <details id="strategySkillInfo" class="field-hint" style="grid-column:1/-1" hidden>
+            <div class="wb-opening-actions">
+              <button type="button" id="btnBondPrefs" class="btn btn-xs wb-strategy-trigger" aria-haspopup="dialog" aria-expanded="false" title="打开统一「策略与偏好」抽屉（主/副盟约、贪欲叠层、推演引擎、12 项托管开关）">
+                <i data-icon="sliders"></i><span>策略与偏好</span><span id="bondSummary" class="wb-trigger-pill">模型决定</span>
+              </button>
+              <button type="button" class="btn btn-xs library-open" onclick="openSettingsPanel('secModelLibrary')"><i data-icon="layers"></i>模型库</button>
+              <button type="button" class="btn btn-xs external-entry" id="btnExternalEntry" onclick="openExternalDialog()"><i data-icon="bolt"></i>外部接入</button>
+            </div>
+          </div>
+
+          <div id="openingStripBody" class="wb-ribbon-extras">
+            <details id="strategySkillInfo" class="field-hint" hidden>
               <summary id="strategySkillTag" style="cursor:pointer">
                 <span id="strategySkillName"></span><span id="strategySkillBadge" class="info-pill"></span>
                 <span id="strategySkillTip"></span>
@@ -361,426 +297,874 @@
                 <div class="field-hint">点击技能点一下图标。滑动技能从图标拖到对应目标。被动效果自动生效。</div>
               </div>
             </details>
+          </div>
+        </section>
+
+        <!-- 中下部：常驻内嵌 5 合 1 实时态势工作区（零遮罩弹窗！） -->
+        <section id="liveWorkspace" class="card wb-live-workspace" aria-label="实时日志、阵容、画面与接管">
+          <div class="wb-stage-bar">
+            <div class="wb-stage-tabs" role="tablist" aria-label="实时态势视图">
+              <button type="button" id="dtabLogs" class="wb-stage-tab" role="tab" aria-selected="true" onclick="switchDockTab('logs')"><i data-icon="terminal"></i><span>实时日志</span></button>
+              <button type="button" id="dtabShadow" class="wb-stage-tab" role="tab" aria-selected="false" onclick="switchDockTab('shadow')"><i data-icon="pulse"></i><span>局内阵容</span></button>
+              <button type="button" id="dtabShot" class="wb-stage-tab" role="tab" aria-selected="false" onclick="switchDockTab('shot')"><i data-icon="camera"></i><span>实机画面</span></button>
+              <button type="button" id="dtabAdvisor" class="wb-stage-tab" role="tab" aria-selected="false" onclick="switchDockTab('advisor')"><i data-icon="radar"></i><span>战斗预测</span></button>
+              <button type="button" id="dtabManual" class="wb-stage-tab" role="tab" aria-selected="false" onclick="switchDockTab('manual')"><i data-icon="sliders"></i><span>人工接管</span></button>
+            </div>
+            <div class="wb-stage-meta">
+              <span id="manualBadge" class="dock-badge-txt" role="status">待命中</span>
+              <span id="activeStrategy"></span>
+              <span id="topPerceptionBadge" class="top-perception-badge">感知: AI 识图</span>
+              <button id="btnLogs" class="btn btn-xs btn-ghost wb-focus-log-btn" type="button" aria-expanded="false" onclick="toggleLogs()" title="收起开局栏专注日志或恢复展开"><span id="logToggleLabel">专注日志</span></button>
+            </div>
+          </div>
+
+          <div class="wb-stage-body">
+            <!-- 内嵌页签 1：实时日志（默认直显，带能天使空闲水印） -->
+            <div id="dpaneLogs" class="wb-stage-pane" role="tabpanel" aria-labelledby="dtabLogs">
+              <section id="consoleApp" aria-label="实时日志"></section>
+            </div>
+
+            <!-- 内嵌页签 2：局内阵容、商店、装备与影子账本 -->
+            <div id="dpaneShadow" class="wb-stage-pane dock-pane-shell" role="tabpanel" aria-labelledby="dtabShadow" hidden="until-found">
+              <div class="context">
+                <div id="decisionSummary"></div>
+                <div id="matchHistory"></div>
+                <div id="memSummaryBar" class="mem-summary">等待本局数据</div>
+              </div>
+              <div class="dock-pane-inner">
+                <div id="coopTeammatesSection" class="coop-mates-card" hidden>
+                  <div class="panel-head-row">
+                    <b class="panel-head-title">联机队友实时阵营与信标助攻</b>
+                    <span id="coopBeaconNoteTag" class="card-title-sub"></span>
+                  </div>
+                  <div id="coopTeammatesGrid" class="coop-mates-grid"></div>
+                </div>
+                <div class="panel-head-row">
+                  <b class="panel-head-title">实机部署记录</b>
+                  <span id="memUpdatedTag" class="card-title-sub tnum">等待本局数据</span>
+                </div>
+                <div id="currentRoster" class="mem-chip-list">暂无部署记录</div>
+                <div class="supplies">
+                  <div class="stock shop">
+                    <h3><i data-icon="shop"></i>商店 <small>06</small></h3>
+                    <div id="memShopGrid" class="mem-shop-grid"></div>
+                  </div>
+                  <div class="stock equipment">
+                    <h3>
+                      <i data-icon="box"></i>装备 <small>05</small>
+                      <button class="link" id="equipTools" onclick="openEquipPanel()">点图穿装 <i data-icon="right"></i></button>
+                    </h3>
+                    <div id="memEquipGrid" class="mem-equip-grid"></div>
+                  </div>
+                  <div class="stock bench">
+                    <h3><i data-icon="group"></i>整备区 <small>10</small></h3>
+                    <div id="memBenchGrid" class="mem-bench-grid"></div>
+                  </div>
+                </div>
+                <div class="panel-head-row">
+                  <b class="panel-head-title">阵容与盟约账本</b>
+                  <span id="memShadowCap" class="card-title-sub tnum">人口上限 8</span>
+                </div>
+                <div id="memShadowBox"><span class="muted-note">暂无影子账本快照</span></div>
+              </div>
+            </div>
+
+            <!-- 内嵌页签 3：实机画面与点图穿装 -->
+            <div id="dpaneShot" class="wb-stage-pane dock-pane-shell" role="tabpanel" aria-labelledby="dtabShot" hidden>
+              <div class="shot-controls">
+                <button id="btnCapture" class="btn btn-sm btn-sync" onclick="captureFrame()"><i data-icon="camera"></i>抓一帧</button>
+                <span id="shotHint"></span>
+                <label id="shotAutoStreamWrap"><input type="checkbox" id="chkShotAutoStream" checked onchange="onShotStreamToggle()" />自动刷新</label>
+                <button id="btnToggleOverlay" class="btn btn-xs btn-sync" onclick="toggleShotOverlay()">识别叠层: 开</button>
+              </div>
+              <div class="shot-frame" id="shotBox" onclick="onShotBoxClick(event)">
+                <div id="shotPlaceholder">点击「抓一帧」查看实机画面</div>
+                <img id="shotImg" alt="最新实机画面" width="1280" height="720" style="display:none" />
+                <div id="shotOverlay" class="shot-overlay"></div>
+              </div>
+              <div class="shot-tools">
+                <div class="shot-tools-group">
+                  <label for="selEquipSlot">穿装位置</label>
+                  <select id="selEquipSlot" class="sel-inline">
+                    <option value="4">装备 #4（最右）</option>
+                    <option value="3">装备 #3</option>
+                    <option value="2">装备 #2</option>
+                    <option value="1">装备 #1</option>
+                    <option value="0">装备 #0（最左）</option>
+                  </select>
+                  <button type="button" id="btnAimEquip" class="btn btn-xs" onclick="toggleAimEquip()">开启点图穿装</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 内嵌页签 4：战斗预测、手操建议与实时决策顺序（去重合一！） -->
+            <div id="dpaneAdvisor" class="wb-stage-pane dock-pane-shell" role="tabpanel" aria-labelledby="dtabAdvisor" hidden="until-found">
+              <div class="wb-advisor-stack">
+                <section id="advisorPanel" class="advisor-panel" aria-label="AI 战斗预测与手操建议">
+                  <div class="advisor-metrics-col">
+                    <div class="advisor-head">
+                      <div class="advisor-title-group">
+                        <h2><i data-icon="radar"></i>战斗预测与手操建议</h2>
+                        <span id="advisorBasisPill" class="advisor-basis-pill">等待对局数据</span>
+                        <span id="advisorReadyPill" class="advisor-basis-pill" hidden title="准备占比按当前可执行的全部动作计算，已排除被拦截的候选。"></span>
+                      </div>
+                      <span id="advisorEngineTag" class="advisor-engine-tag">影子推演</span>
+                    </div>
+                    <div id="advisorPredStrip" class="advisor-pred-grid">
+                      <div class="adv-metric"><small>当波胜率</small><strong id="advWinProb" class="tnum">-</strong></div>
+                      <div class="adv-metric"><small>预计生命变化</small><strong id="advHpDelta" class="tnum">-</strong></div>
+                      <div class="adv-metric"><small>本局通关预测</small><strong id="advClearProb" class="tnum">-</strong></div>
+                      <div class="adv-metric"><small>当前战力评分</small><strong id="advPowerScore" class="tnum">-</strong></div>
+                    </div>
+                  </div>
+                  <div id="advisorThreats" class="advisor-threats">
+                    <span class="threat-chip">暂无战斗推演快照 · 进入对局休整期或回放抓包后自动计算</span>
+                  </div>
+                  <div id="advisorList" class="advisor-actions-grid">
+                    <div class="advisor-empty-note">等待本局手操建议。</div>
+                  </div>
+                </section>
+
+                <section id="reviewConsole" class="rr-live wb-review-inline" aria-label="实时决策顺序">
+                  <div id="liveBattleAdvisor" hidden>
+                    <div class="rr-adv-head">
+                      <button id="rrAdvToggle" type="button" aria-expanded="false">
+                        <span class="rr-title"><i data-icon="radar"></i>摘要</span>
+                        <span id="rrAdvSource" hidden></span>
+                        <span id="rrAdvRound"></span>
+                        <span id="rrAdvMetrics"></span>
+                        <span id="rrAdvEmpty"></span>
+                        <span class="rr-caret" aria-hidden="true">⌄</span>
+                      </button>
+                      <button id="rrAdvFull" type="button">详情 ›</button>
+                    </div>
+                    <div id="rrAdvBody" hidden>
+                      <div id="rrAdvNote" hidden></div>
+                      <div id="rrAdvList" class="advisor-actions-grid"></div>
+                      <div id="rrAdvRisk" hidden></div>
+                    </div>
+                  </div>
+                  <div id="decisionOrder" aria-label="实时决策顺序" hidden>
+                    <div class="rr-bar">
+                      <button id="rrToggle" type="button" aria-expanded="false" title="展开模型排序、筛选原因与回合记录">
+                        <span class="rr-title"><i data-icon="sliders"></i>决策顺序</span>
+                        <span id="rrRound" class="rr-round"></span>
+                        <span id="rrFlow" class="rr-flow" aria-live="polite"></span>
+                        <span class="rr-caret" aria-hidden="true">⌄</span>
+                      </button>
+                      <button id="rrShortcut" type="button" title="设置准备门槛与可放行动作">模型原序</button>
+                    </div>
+                    <div id="rrDetails" hidden>
+                      <div class="rr-caption"><b id="rrOutcome"></b><span id="rrCount"></span></div>
+                      <div class="rr-scroll" tabindex="0" role="region" aria-label="按模型原始排名排列的动作">
+                        <table class="rr-table">
+                          <thead><tr><th>排名</th><th>模型动作</th><th>可用占比</th><th>选择依据</th></tr></thead>
+                          <tbody id="rrRows"></tbody>
+                        </table>
+                      </div>
+                      <div id="rrHistory" class="rr-history"></div>
+                      <div class="rr-note">排名保留被拦截的动作，占比只计算可执行候选。实际结果以日志回执为准。</div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <!-- 内嵌页签 5：人工接管（快捷急用操作条 + 装备优先） -->
+            <div id="dpaneManual" class="wb-stage-pane dock-pane-shell" role="tabpanel" aria-labelledby="dtabManual" hidden="until-found">
+              <div class="dock-pane-inner wb-manual-pane">
+                <div id="manualModeNote" class="context-note is-passive" hidden></div>
+                <div class="wb-manual-head">
+                  <b>局内即时指令</b>
+                  <button type="button" class="link" onclick="openStrategyDrawer('auto')">配置 12 项局内托管与容错开关 <i data-icon="right"></i></button>
+                </div>
+                <div class="manual-actions">
+                  <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
+                  <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="解除暂停并清理遮罩。卖人后若手动改过阵容，会复核本人新库存。">强制继续（跳过卡点）</button>
+                  <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">确认就绪 · 立刻开打</button>
+                  <button type="button" class="btn" onclick="sendManualCmd('equip_now')">立刻穿装备</button>
+                  <button type="button" class="btn" onclick="sendManualCmd('inspect_equips')">查清装备名称</button>
+                  <button type="button" class="btn" onclick="sendManualCmd('skip_shop_round')">本回合停买留钱</button>
+                  <button type="button" class="btn" onclick="sendManualCmd('sync_board')">重置棋盘记忆</button>
+                </div>
+                <div class="manual-pri-row">
+                  <input type="text" id="inpEquipPriority" autocomplete="off" spellcheck="false" placeholder="指定装备优先穿给谁（逗号分隔，如：塔露拉, 烈夏, 维伊）…" aria-label="装备优先干员列表" />
+                  <button type="button" class="btn btn-sync" onclick="saveEquipPriority()">应用装备优先</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
-        <section id="reviewConsole" class="card rr-live" aria-label="实时战斗建议与决策顺序">
-          <div id="liveBattleAdvisor">
-            <div class="rr-adv-head">
-              <button id="rrAdvToggle" type="button" aria-expanded="true" title="收起或展开战斗建议">
-                <span class="rr-title"><i data-icon="radar"></i>战斗建议</span>
-                <span id="rrAdvSource" hidden></span>
-                <span id="rrAdvRound"></span>
-                <span id="rrAdvMetrics"></span>
-                <span id="rrAdvEmpty">进入对局后显示预测和建议</span>
-                <span class="rr-caret" aria-hidden="true">⌄</span>
-              </button>
-              <button id="rrAdvFull" type="button" title="查看战斗预测、威胁与完整建议">详情 ›</button>
-            </div>
-            <div id="rrAdvBody" hidden>
-              <div id="rrAdvNote" hidden></div>
-              <div id="rrAdvList" class="advisor-actions-grid" aria-label="当前排名前三的建议"></div>
-              <div id="rrAdvRisk" hidden></div>
-            </div>
-          </div>
-          <div id="decisionOrder" aria-label="实时决策顺序" hidden>
-            <div class="rr-bar">
-            <button id="rrToggle" type="button" aria-expanded="false" title="展开模型排序、筛选原因与回合记录">
-              <span class="rr-title"><i data-icon="sliders"></i>决策顺序</span>
-              <span id="rrRound" class="rr-round"></span>
-              <span id="rrFlow" class="rr-flow" aria-live="polite"></span>
-              <span class="rr-caret" aria-hidden="true">⌄</span>
-            </button>
-            <button id="rrShortcut" type="button" title="设置准备门槛与可放行动作">模型原序</button>
-          </div>
-          <div id="rrDetails" hidden>
-            <div class="rr-caption"><b id="rrOutcome"></b><span id="rrCount"></span></div>
-            <div class="rr-scroll" tabindex="0" role="region" aria-label="按模型原始排名排列的动作">
-              <table class="rr-table">
-                <thead><tr><th>排名</th><th>模型动作</th><th>可用占比</th><th>选择依据</th></tr></thead>
-                <tbody id="rrRows"></tbody>
-              </table>
-            </div>
-            <div id="rrHistory" class="rr-history"></div>
-            <div class="rr-note">排名保留被拦截的动作，占比只计算可执行候选。实际结果以日志回执为准。</div>
-          </div>
-          </div>
-        </section>
-        <section id="consoleApp" hidden class="card" aria-label="实时日志"></section>
-        <div class="monitor-tools">
-          <button id="btnLogs" class="log-switch" type="button" aria-expanded="false" onclick="toggleLogs()"><i data-icon="terminal"></i><span id="logToggleLabel">展开日志</span></button>
-          <span id="manualBadge" class="dock-badge-txt" role="status">待命中</span>
-          <span id="activeStrategy"></span>
-          <span id="topPerceptionBadge" class="top-perception-badge">感知: AI 识图</span>
-          <button type="button" id="btnViewShot" onclick="switchDockTab('shot')"><i data-icon="camera"></i>实机画面</button>
-          <button type="button" id="btnManual" onclick="switchDockTab('manual')"><i data-icon="sliders"></i>人工接管</button>
-          <button type="button" id="btnDetails" onclick="switchDockTab('shadow')"><i data-icon="pulse"></i>局内详情</button>
-        </div>
       </section>
     </main>
   </div>
 
-  <dialog id="utilityDock" class="sub-dock" aria-label="局内详情与工具">
-    <div class="sub-dock-bar">
-      <div class="sub-dock-tabs" role="tablist" aria-label="运行工具">
-        <button type="button" id="dtabShadow" class="dock-tab" role="tab" aria-selected="true" onclick="switchDockTab('shadow')">局内详情</button>
-        <button type="button" id="dtabShot" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('shot')">实机画面</button>
-        <button type="button" id="dtabManual" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('manual')">人工接管</button>
-        <button type="button" id="dtabAdvisor" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('advisor')">战斗建议</button>
-        <button type="button" id="dtabModel" class="dock-tab" role="tab" aria-selected="false" onclick="switchDockTab('model')">模型库</button>
+  <!-- ==================== 第二层：统一「策略与偏好」右侧滑出抽屉 ==================== -->
+  <dialog id="strategyDrawer" class="wb-drawer" aria-labelledby="strategyDrawerTitle">
+    <div class="wb-drawer-head">
+      <div class="wb-drawer-title-wrap">
+        <h2 id="strategyDrawerTitle">策略与偏好</h2>
+        <span id="bondSelectionCount" class="wb-drawer-badge" role="status"></span>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭详情" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
-    </div>
-    <div id="dpaneShadow" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabShadow" hidden="until-found">
-      <div class="context">
-        <div id="decisionSummary"></div>
-        <div id="matchHistory"></div>
-        <div id="memSummaryBar" class="mem-summary">等待本局数据</div>
-      </div>
-      <div class="dock-pane-inner">
-        <div class="panel-head-row">
-          <b class="panel-head-title">实机记录</b>
-          <span id="memUpdatedTag" class="card-title-sub tnum">等待本局数据</span>
-        </div>
-        <div id="currentRoster" class="mem-chip-list">暂无部署记录</div>
-        <div class="supplies">
-          <div class="stock shop">
-            <h3><i data-icon="shop"></i>商店 <small>06</small></h3>
-            <div id="memShopGrid" class="mem-shop-grid"></div>
-          </div>
-          <div class="stock equipment">
-            <h3>
-              <i data-icon="box"></i>装备 <small>05</small>
-              <button class="link" id="equipTools" onclick="openEquipPanel()">穿装 <i data-icon="right"></i></button>
-            </h3>
-            <div id="memEquipGrid" class="mem-equip-grid"></div>
-          </div>
-          <div class="stock bench">
-            <h3><i data-icon="group"></i>整备区 <small>10</small></h3>
-            <div id="memBenchGrid" class="mem-bench-grid"></div>
-          </div>
-        </div>
-        <div class="panel-head-row">
-          <b class="panel-head-title">阵容和盟约</b>
-          <span id="memShadowCap" class="card-title-sub tnum">人口上限 8</span>
-        </div>
-        <div id="memShadowBox"><span class="muted-note">暂无影子账本快照</span></div>
-      </div>
+      <button type="button" class="icon-btn" id="cancelBondPrefs" aria-label="关闭策略与偏好" onclick="byId('strategyDrawer').close()"><i data-icon="close"></i></button>
     </div>
 
-    <div id="dpaneShot" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabShot" hidden>
-      <div class="shot-controls">
-        <button id="btnCapture" class="btn btn-sm btn-sync" onclick="captureFrame()"><i data-icon="camera"></i>抓一帧</button>
-        <span id="shotHint"></span>
-        <label id="shotAutoStreamWrap"><input type="checkbox" id="chkShotAutoStream" checked onchange="onShotStreamToggle()" />自动刷新</label>
-        <button id="btnToggleOverlay" class="btn btn-xs btn-sync" onclick="toggleShotOverlay()">识别叠层: 开</button>
-      </div>
-      <div class="shot-frame" id="shotBox" onclick="onShotBoxClick(event)">
-        <div id="shotPlaceholder">点击「抓一帧」查看实机画面</div>
-        <img id="shotImg" alt="最新实机画面" width="1280" height="720" style="display:none" />
-        <div id="shotOverlay" class="shot-overlay"></div>
-      </div>
-      <div class="shot-tools">
-        <div class="shot-tools-group">
-          <label for="selEquipSlot">穿装位置</label>
-          <select id="selEquipSlot" class="sel-inline">
-            <option value="4">装备 #4（最右）</option>
-            <option value="3">装备 #3</option>
-            <option value="2">装备 #2</option>
-            <option value="1">装备 #1</option>
-            <option value="0">装备 #0（最左）</option>
-          </select>
-          <button type="button" id="btnAimEquip" class="btn btn-xs" onclick="toggleAimEquip()">开启点图穿装</button>
-        </div>
-      </div>
-    </div>
-    <div id="dpaneManual" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabManual" hidden="until-found">
-      <div class="dock-pane-inner">
-        <div id="manualModeNote" class="context-note is-passive" hidden></div>
-        <div class="manual-actions">
-          <button type="button" id="btnPauseToggle" class="btn btn-warn" onclick="toggleManualPause()">暂停接管（我来手操）</button>
-          <button type="button" id="btnForceContinueNow" class="btn btn-ok" onclick="sendManualCmd('force_continue_now')" title="解除暂停并清理遮罩。卖人后若手动改过阵容，会复核本人新库存。作废旧请求后，本回合不再自动卖人。">强制继续（跳过卡点）</button>
-          <button type="button" class="btn btn-ok" onclick="sendManualCmd('click_ready')">确认就绪 · 立刻开打</button>
-          <button type="button" class="btn" onclick="sendManualCmd('equip_now')">立刻穿装备</button>
-          <button type="button" class="btn" onclick="sendManualCmd('inspect_equips')">查清装备名称</button>
-          <button type="button" class="btn" onclick="sendManualCmd('skip_shop_round')">本回合停买留钱</button>
-          <button type="button" class="btn" onclick="sendManualCmd('sync_board')">重置棋盘记忆</button>
-        </div>
-        <div class="toggles inline">
-          <label><input type="checkbox" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" /> 每回合摆完暂停，等我确认</label>
-          <label title="开启后，遇到异常先自动复核。抓包回执不明时不让 OCR 接管整轮，高危动作额外屏蔽仍生效。手动暂停、停止和就绪前暂停仍有效。"><input type="checkbox" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" /> 关闭安全遮罩 · 遇障强制继续</label>
-          <label><input type="checkbox" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" /> 自动穿戴第 4 行装备</label>
-          <label title="自动模式下按费用、冷却、空位和目标判断，点击技能图标或拖到对应目标。联机献身护卫留给玩家决定。"><input type="checkbox" id="chkAutoCommanderSkill" checked onchange="updateManualSetting({auto_commander_skill: this.checked})" /> 自动施放策略技能（点击和滑动）</label>
-          <label><input type="checkbox" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" /> 自动选奖励与悬赏</label>
-          <label><input type="checkbox" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" /> 自动识图选开局策略 (2/3)</label>
-          <label title="原生抓包回执超时后，自动检查画面。有明确干员时点开详情查名，核实成功后继续抓包。"><input type="checkbox" id="chkClickInspect" checked onchange="updateManualSetting({click_inspect_uncertain: this.checked})" /> 识别不清时点详情栏查名</label>
-        </div>
-        <div class="manual-pri-row">
-          <input type="text" id="inpEquipPriority" autocomplete="off" spellcheck="false" placeholder="指定装备优先穿给谁（逗号分隔，如：塔露拉, 烈夏, 维伊）…" aria-label="装备优先干员列表" />
-          <button type="button" class="btn btn-sync" onclick="saveEquipPriority()">应用装备优先</button>
-        </div>
-      </div>
+    <div class="wb-drawer-tabs" role="tablist" aria-label="策略分类">
+      <button type="button" id="stabBond" class="wb-drawer-tab" role="tab" aria-selected="true" onclick="switchStrategyTab('bond')">盟约与权重</button>
+      <button type="button" id="stabEngine" class="wb-drawer-tab" role="tab" aria-selected="false" onclick="switchStrategyTab('engine')">推演与规则</button>
+      <button type="button" id="stabAuto" class="wb-drawer-tab" role="tab" aria-selected="false" onclick="switchStrategyTab('auto')">托管与容错</button>
     </div>
 
-    <div id="dpaneAdvisor" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabAdvisor" hidden>
-      <section id="advisorPanel" class="advisor-panel" aria-label="AI 战斗预测与手操建议">
-        <div class="advisor-metrics-col">
-          <div class="advisor-head">
-            <div class="advisor-title-group">
-              <h2><i data-icon="radar"></i>战斗预测与手操建议</h2>
-              <span id="advisorBasisPill" class="advisor-basis-pill">等待对局数据</span>
-              <span id="advisorReadyPill" class="advisor-basis-pill" hidden title="准备占比按当前可执行的全部动作计算，已排除被拦截的候选。托管在换位后会重新判断能否准备。"></span>
-            </div>
-            <span id="advisorEngineTag" class="advisor-engine-tag">影子推演</span>
-          </div>
-          <div id="advisorPredStrip" class="advisor-pred-grid">
-            <div class="adv-metric"><small>当波胜率</small><strong id="advWinProb" class="tnum">-</strong></div>
-            <div class="adv-metric"><small>预计生命变化</small><strong id="advHpDelta" class="tnum">-</strong></div>
-            <div class="adv-metric"><small>本局通关预测</small><strong id="advClearProb" class="tnum">-</strong></div>
-            <div class="adv-metric"><small>当前战力评分</small><strong id="advPowerScore" class="tnum">-</strong></div>
-          </div>
+    <div class="wb-drawer-body">
+      <!-- 抽屉标签 1：盟约偏好、贪欲叠层、摆位采样与子权重热切 -->
+      <div id="spaneBond" class="wb-drawer-pane" role="tabpanel" aria-labelledby="stabBond">
+        <div id="bondModelUnavailableNote" class="context-note is-passive" hidden>
+          当前选中的模型不使用「盟约与子权重偏好」表单。你可以直接切到「推演与规则」或「托管与容错」调整全局运行行为；选择「啊噗噜派 0.7」等支持盟约引导的模型后此处自动启用。
         </div>
-        <div id="advisorThreats" class="advisor-threats">
-          <span class="threat-chip">暂无战斗推演快照 · 进入对局休整期或回放抓包后自动计算</span>
-        </div>
-        <div id="advisorList" class="advisor-actions-grid">
-          <div class="advisor-empty-note">等待本局手操建议。</div>
-        </div>
-      </section>
-    </div>
-    <div id="dpaneModel" class="dock-pane-shell" role="tabpanel" aria-labelledby="dtabModel" hidden="until-found">
-      <div class="dock-pane-inner">
-        <section id="modelLibrary" aria-label="模型下载与版本管理">
-          <div class="library-bar">
-            <div>
-              <b class="panel-head-title">模型下载与版本管理</b>
-              <div class="library-count" id="libraryCount"></div>
+        <form id="bondForm" class="wb-drawer-form">
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>盟约目标与贪欲叠层</h3>
+              <button type="button" class="btn btn-xs" id="clearBondPrefs">清空选择</button>
             </div>
-            <div class="library-actions">
-              <button class="btn btn-sm" type="button" id="libraryImport" aria-expanded="false">本地导入</button>
-              <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+            <p id="bondModelMetaSummary" class="field-hint tnum" style="margin:0 0 8px" hidden></p>
+            <div class="bond-filter wb-bond-toolbar">
+              <input id="bondQuery" type="search" placeholder="搜索主/副盟约，可多选" aria-label="搜索盟约" autocomplete="off" />
+              <div id="bondFilterTabs" class="wb-bond-cat-tabs" role="group" aria-label="按盟约类型筛选">
+                <button type="button" class="wb-bond-cat-btn active" data-bond-cat="all" aria-pressed="true">全部</button>
+                <button type="button" class="wb-bond-cat-btn" data-bond-cat="core" aria-pressed="false">主盟约</button>
+                <button type="button" class="wb-bond-cat-btn" data-bond-cat="sub" aria-pressed="false">副盟约</button>
+                <button type="button" class="wb-bond-cat-btn" data-bond-cat="selected" aria-pressed="false">已选</button>
+              </div>
             </div>
-          </div>
-          <div class="library-import" id="libraryImportPanel" hidden>
-            <label for="libraryFile">选择一个 .shmodel 模型包，或一个 ONNX 和同名的 .facing.npz、.item.npz 配套文件。</label>
-            <input type="file" id="libraryFile" accept=".shmodel,.onnx,.npz" multiple />
-            <div id="libraryFields" hidden>
-              <label>显示名称<input id="libraryName" maxlength="80" autocomplete="off" /></label>
-              <label>模型 ID<input id="librarySlug" maxlength="46" placeholder="小写英文、数字、_ 或 -" autocomplete="off" /></label>
-              <label>版本号<input id="libraryVersion" maxlength="64" value="1" autocomplete="off" /></label>
+            <div id="prefBonds" class="wb-bonds-grouped" role="group" aria-label="选择偏好盟约"></div>
+            <p id="noMatchingBonds" class="field-hint" hidden>没有匹配的盟约</p>
+
+            <div class="settings-pair wb-grid-3">
+              <label>策略<select data-native-select id="prefSafety" aria-describedby="prefSafetyHint"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
+              <label>保命血线<input id="prefFloor" type="number" min="1" max="30" required aria-describedby="prefSafetyHint" /></label>
+              <label>摆位候选<input id="prefCandidates" type="number" min="1" max="16" required aria-describedby="prefCandidateHint" /></label>
             </div>
-            <div id="libraryPreview" aria-live="polite"></div>
-            <div id="libraryTarget"></div>
-            <div class="library-bar">
-              <small>仅在本机处理。导入会运行一次推理检查，请确认来源可信。</small>
-              <div class="library-actions">
-                <button type="button" class="btn btn-sm" id="libraryCancel">取消</button>
-                <button type="button" class="btn btn-sm btn-primary" id="libraryConfirm" disabled>确认导入</button>
+            <p id="prefSafetyHint" class="field-hint">留空由模型决定。低于保命血线时暂停偏好；首领波摆位停用偏好。</p>
+            <p id="prefCandidateHint" class="field-hint" hidden>候选数含贪心方案，重复摆位会合并。</p>
+
+            <div class="uabq-pref-section">
+              <div class="uabq-slider-head">
+                <label for="prefGreedLevel" style="margin:0">贪欲叠层倾向</label>
+                <span id="prefGreedVal" class="tnum">0.00 · 竞技稳血</span>
+              </div>
+              <input id="prefGreedLevel" type="range" min="0" max="1" step="0.05" value="0" />
+              <div class="uabq-slider-marks">
+                <button type="button" data-greed-preset="0">0.0 竞技稳血</button>
+                <button type="button" data-greed-preset="0.5">0.5 贪发育</button>
+                <button type="button" data-greed-preset="1">1.0 极限叠层</button>
+              </div>
+              <p id="prefGreedHint" class="field-hint" style="margin:0 0 8px">日常叠层爽局推荐 0.4–0.6；无目标自由模式拉满 1.0 暴毙风险较高。</p>
+              <div class="settings-pair-2">
+                <label>经济选择权权重<input id="prefEconOptWeight" type="number" min="0" max="2" step="0.05" value="1.0" /></label>
+                <label>M3 对齐强度<input id="prefM3Align" type="number" min="1.0" max="8.0" step="0.1" value="3.8" /></label>
+              </div>
+              <div class="field" style="margin-top:8px">
+                <label for="prefSteeringMode">盟约引导模式</label>
+                <select data-native-select id="prefSteeringMode">
+                  <option value="auto">自动（V8 双阶段 / V6 五倍）</option>
+                  <option value="two_stage">双阶段解锁</option>
+                  <option value="m3">数值对齐 M3</option>
+                  <option value="m1">屏蔽非目标 M1</option>
+                  <option value="m0">原始全显 M0</option>
+                  <option value="deception_5x">五倍欺骗（V6）</option>
+                </select>
               </div>
             </div>
           </div>
-          <div class="library-tools" id="libraryTools" hidden>
-            <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
-            <div id="libraryFilters" role="group" aria-label="筛选模型">
-              <button type="button" data-filter="all" aria-pressed="true">模型包</button>
-              <button type="button" data-filter="local" aria-pressed="false">本机</button>
-              <button type="button" data-filter="updates" aria-pressed="false">可更新</button>
-              <button type="button" data-filter="community" aria-pressed="false" hidden>社区</button>
-            </div>
-          </div>
-          <div class="library-cloud" id="libraryCloud" hidden>
-            <div class="library-cloud-status" id="libraryCloudStatus" role="status" aria-live="polite"></div>
-            <button type="button" class="btn btn-xs" id="librarySeen" hidden>标为已读</button>
-          </div>
-          <div id="libraryNotice" role="status" aria-live="polite"></div>
-          <div id="libraryRows"></div>
-          <details class="library-help">
-            <summary>离线安装和命令行导入</summary>
-            <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
-            <code>python stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\StrongholdModels</code>
-            <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>
-          </details>
-        </section>
-        <div class="panel-head-row">
-          <b class="panel-head-title">当前引擎与模型状态</b>
-          <button type="button" class="btn btn-xs" onclick="loadMeta()">重新扫描模型</button>
-        </div>
-        <div id="modelInfo" class="model-info">正在读取本地模型信息…</div>
 
-        <div class="dock-coop-sec" id="coopCompareSection">
-          <div class="dock-coop-bar">
-            <div class="dock-coop-title">
-              <b>单人 / 联机通用模型</b>
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>摆位采样、先验与子权重热切</h3>
+            </div>
+            <div class="uabq-slider-head">
+              <label for="prefPlaceTemp" style="margin:0">摆位采样温度</label>
+              <span id="prefPlaceTempVal" class="tnum">1.00</span>
+            </div>
+            <input id="prefPlaceTemp" type="range" min="0.5" max="1.5" step="0.05" value="1.0" />
+            <div class="settings-pair-2">
+              <label>常规波换位策略
+                <select data-native-select id="prefRepositionMode">
+                  <option value="stable">稳态防抖（默认）</option>
+                  <option value="high_round_free">R10 及 Boss 波自由重构</option>
+                  <option value="free">全程自由换位</option>
+                </select>
+              </label>
+              <label>经济子权重
+                <select data-native-select id="prefEconSubmodel">
+                  <option value="">默认出厂权重</option>
+                </select>
+              </label>
+            </div>
+            <div class="settings-pair-2">
+              <label>摆位子权重
+                <select data-native-select id="prefPlaceSubmodel">
+                  <option value="">默认出厂权重</option>
+                </select>
+              </label>
+              <div class="wb-check-align">
+                <label class="uabq-check-line"><input id="prefStrongDiyBias" type="checkbox" checked /><span>自选三强先验（莫菲丝/陈/维什戴尔）</span></label>
+              </div>
             </div>
           </div>
-          <div id="coopModelGrid" class="coop-grid">
-            <div class="coop-empty">正在读取最新通用 AI 模型列表…</div>
+
+          <div class="feedback" id="bondError" role="alert" hidden></div>
+          <div class="wb-drawer-sticky-submit">
+            <button type="submit" class="btn btn-primary" id="saveBondPrefs">保存并热生效盟约与权重偏好</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 抽屉标签 2：通用推演引擎（唯一一份！）、决策模式、避开阵营、自动表情与准备前复核 -->
+      <div id="spaneEngine" class="wb-drawer-pane" role="tabpanel" aria-labelledby="stabEngine" hidden="until-found">
+        <div class="wb-drawer-card">
+          <div class="wb-card-subhead">
+            <h3>战斗推演与摆位引擎</h3>
+            <span class="wb-tag-pill">全局同步 · 局中热生效</span>
+          </div>
+          <div class="field">
+            <label for="selSimRerankBackend">推演重排引擎</label>
+            <select id="selSimRerankBackend" class="sel-inline" onchange="onSimRerankPrefChange()">
+              <option value="rust">Rust 满校准真战（推荐 Boss 波）</option>
+              <option value="python">Python 快速推演</option>
+            </select>
+          </div>
+          <div class="wb-switch-list" style="margin-top:10px">
+            <label class="repeat-row" for="chkBossDeepSearch">
+              <span>Boss 波自动拉满候选与深入推演</span>
+              <input type="checkbox" role="switch" id="chkBossDeepSearch" checked onchange="onSimRerankPrefChange()" />
+            </label>
+            <label class="repeat-row" for="chkDeferPlacement" title="采购阶段只跑经济模型并快捷落位，全部采购完成后再一次性切换摆位模型并开启推演">
+              <span>采购完再统一摆位</span>
+              <small>减少多余拖拉</small>
+              <input type="checkbox" role="switch" id="chkDeferPlacement" checked onchange="updateManualSetting({defer_placement_after_econ: this.checked})" />
+            </label>
+          </div>
+        </div>
+
+        <div class="wb-drawer-card">
+          <div class="wb-card-subhead">
+            <h3>决策模式与自动换模</h3>
+            <span id="decisionModeBadge" class="mode-badge is-model">纯模型</span>
+          </div>
+          <div class="field" id="fieldDecisionMode">
+            <label for="selDecisionMode">决策模式</label>
+            <select id="selDecisionMode" onchange="onDecisionModeChange()">
+              <option value="model" selected>AI 原始决策（纯模型 · 仅校验）</option>
+              <option value="assisted">规则辅助模式（保留规则与偏好）</option>
+            </select>
+            <div id="decisionModeNote" class="field-hint">按模型评分选择合法动作，识别不确定时暂停。</div>
+          </div>
+          <div class="field" id="fieldRuleFocus" style="display:none">
+            <label for="selRuleFocus">目标阵营（规则脚本）</label>
+            <select id="selRuleFocus" onchange="renderSelectedModelInfo()">
+              <option value="">通才全自动</option>
+            </select>
+          </div>
+          <div class="wb-handoff-row">
+            <label id="handoffWrap" class="wb-check-label" title="偏好已全部被禁或被占用时，按启用顺位匹配本机已安装的模型。">
+              <input id="chkModelHandoff" type="checkbox" checked onchange="saveCoopUiPrefs()" />
+              <span>偏好被禁时自动换模型</span>
+            </label>
+            <button id="btnPriority" type="button" class="link" onclick="openPriority()">调整顺位 ›</button>
+          </div>
+          <div class="wb-emote-row">
+            <button type="button" id="openEmotes" class="btn preference-entry" aria-haspopup="dialog" disabled>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8.5 10v.5m7-.5v.5m-7 4q3.5 4 7 0"/></svg>
+              <span id="emoteCaption">联机自动表情</span>
+              <span id="emoteState" aria-hidden="true"></span>
+              <i data-icon="right"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="wb-drawer-card" id="avoidPanel">
+          <div class="wb-card-subhead">
+            <h3>避开阵营</h3>
+            <span id="avoidCount" class="wb-tag-pill">未禁用任何阵营</span>
+            <span id="avoidBadge" hidden></span>
+          </div>
+          <div id="avoidModeHint" class="context-note is-passive">已保留阵营选择。切换到规则辅助或规则脚本后生效。</div>
+          <div id="avoidChips" class="chip-wrap" style="margin-top:8px"></div>
+        </div>
+
+        <div class="wb-drawer-card rr-settings" id="readyReviewPanel">
+          <div class="wb-card-subhead">
+            <h3>准备前复核</h3>
+            <span id="rrPreference" class="wb-tag-pill">模型原序</span>
+          </div>
+          <label class="remember"><input type="checkbox" id="chkReadyReview" aria-describedby="rrHelp" disabled />为兼容方案启用准备门槛</label>
+          <p class="rr-help" id="rrHelp">默认关闭，托管执行模型排在最前的可用动作。</p>
+          <fieldset id="rrOptions" disabled hidden>
+            <div class="rr-limit">
+              <label for="rrPct">准备占比低于</label>
+              <input type="range" id="rrSlider" aria-label="准备占比门槛" min="1" max="100" step="1" />
+              <span><input type="number" id="rrPct" min="1" max="100" step="1" inputmode="numeric" />%</span>
+            </div>
+            <div class="rr-actions-title">
+              <strong>可放行的动作</strong>
+              <button type="button" id="rrAll">全选</button>
+              <button type="button" id="rrSafe">不卖不撤</button>
+              <button type="button" id="rrNone">清空</button>
+            </div>
+            <div id="rrKinds" role="group" aria-label="低于门槛时可替代准备的动作">
+              <label><input type="checkbox" value="buy" />购买</label>
+              <label><input type="checkbox" value="refresh" />刷新</label>
+              <label><input type="checkbox" value="level" />升本</label>
+              <label><input type="checkbox" value="freeze" />冻结</label>
+              <label><input type="checkbox" value="field" />上场</label>
+              <label><input type="checkbox" value="equip" />穿装</label>
+              <label><input type="checkbox" value="link" />摆位关联</label>
+              <label><input type="checkbox" value="bench" />撤回</label>
+              <label><input type="checkbox" value="sell" />卖牌</label>
+            </div>
+            <p id="rrScope" class="rr-help"></p>
+          </fieldset>
+          <p id="rrSaveStatus" role="status" hidden></p>
+        </div>
+
+        <details id="manualOverrideFold" class="wb-drawer-card wb-override-fold">
+          <summary class="wb-override-summary">
+            <span>自动识别手动覆写</span>
+            <span class="wb-tag-pill">默认全自动 · 通常无需设置</span>
+          </summary>
+          <p class="field-hint" style="margin:6px 0 10px">地图、目标主盟约、首领与隐秘核心均会自动识别；仅在排查特定测试局或需要强制指定时在此覆写。</p>
+          <div class="wb-override-grid">
+            <div class="field">
+              <label for="selMap">本局地图</label>
+              <select id="selMap" onchange="onSelMapChange()">
+                <option value="">自动识别</option>
+              </select>
+            </div>
+            <div class="field" id="openingRouteRow">
+              <div id="fieldTargetBond">
+                <label for="selTargetBond">目标主盟约</label>
+                <select id="selTargetBond" onchange="onTargetBondChange()" title="出现 1/3 盟约组时优先保留目标。">
+                  <option value="">自动（模型决定）</option>
+                </select>
+              </div>
+            </div>
+            <div class="field" id="bossOverrideRow">
+              <label for="selBossOverride">首领 (R14)</label>
+              <select id="selBossOverride" onchange="onBossOverrideChange()">
+                <option value="">自动识别</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="selHiddenBossOverride">隐秘核心 (R15)</label>
+              <select id="selHiddenBossOverride" onchange="onBossOverrideChange()">
+                <option value="">自动识别</option>
+              </select>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- 抽屉标签 3：12 项托管与容错开关（原左栏 5 项 + 原人工接管 7 项统一收齐） -->
+      <div id="spaneAuto" class="wb-drawer-pane" role="tabpanel" aria-labelledby="stabAuto" hidden="until-found">
+        <div class="wb-drawer-card">
+          <div class="wb-card-subhead">
+            <h3>局内常规托管行为</h3>
+            <span class="wb-tag-pill">即时生效</span>
+          </div>
+          <div class="wb-switch-list">
+            <label class="repeat-row" for="chkAutoSellMuelsyse" title="仅卖出刚买入或免费领取的缪尔赛思。保留已有干员和合成的精锐。">
+              <span>缪尔赛思买后即卖</span>
+              <small id="muelsyseHint">含免费领取</small>
+              <input type="checkbox" role="switch" id="chkAutoSellMuelsyse" checked onchange="updateManualSetting({auto_sell_muelsyse: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoEquip">
+              <span>自动穿戴第 4 行装备</span>
+              <small>按推荐目标穿装</small>
+              <input type="checkbox" role="switch" id="chkAutoEquip" checked onchange="updateManualSetting({auto_equip: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoCommanderSkill" title="默认关闭，避免纯规则兜底与模型策略技能接口冲突或退回 OCR。游玩私募基金、杜遥夜等未接入原生技能头的主动策略时可手动开启。">
+              <span>纯规则兜底施放策略技能</span>
+              <small>默认关闭 · 模型原生技能照常执行</small>
+              <input type="checkbox" role="switch" id="chkAutoCommanderSkill" onchange="updateManualSetting({auto_commander_skill: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoPickReward">
+              <span>自动选奖励与悬赏</span>
+              <small>兼容六格布局</small>
+              <input type="checkbox" role="switch" id="chkAutoPickReward" checked onchange="updateManualSetting({auto_pick_reward: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoPickStrategy">
+              <span>自动识图选开局策略 (2/3)</span>
+              <small>刷角标需开启</small>
+              <input type="checkbox" role="switch" id="chkAutoPickStrategy" checked onchange="updateManualSetting({auto_pick_strategy: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkPauseBeforeReady">
+              <span>每回合摆完暂停，等我确认</span>
+              <small>手操核对用</small>
+              <input type="checkbox" role="switch" id="chkPauseBeforeReady" onchange="updateManualSetting({pause_before_ready: this.checked})" />
+            </label>
+          </div>
+        </div>
+
+        <div class="wb-drawer-card">
+          <div class="wb-card-subhead">
+            <h3>稳定性、回执保护与性能</h3>
+            <span class="wb-tag-pill">推荐保持默认</span>
+          </div>
+          <div class="wb-switch-list">
+            <label class="repeat-row" for="chkShadowContinueOnTimeout" title="抓包超时后只看一帧，按预计结果继续。本人回执到达即恢复同步。">
+              <span>回执超时按影子继续</span>
+              <small id="shadowHint">防回执卡死</small>
+              <input type="checkbox" role="switch" id="chkShadowContinueOnTimeout" checked aria-describedby="shadowHint" onchange="updateManualSetting({shadow_continue_on_timeout: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoRestartOnStall" title="实机操作长期无进展时重启助手并接回当前对局。">
+              <span>卡住自动重启实机</span>
+              <small id="restartHint">保留对局记忆</small>
+              <input type="checkbox" role="switch" id="chkAutoRestartOnStall" checked aria-describedby="restartHint" onchange="updateManualSetting({auto_restart_on_stall: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkForceContinue" title="开启后遇到异常先自动复核。手动暂停、停止和就绪前暂停仍有效。">
+              <span>关闭安全遮罩 · 遇障强制继续</span>
+              <small>托管不中断</small>
+              <input type="checkbox" role="switch" id="chkForceContinue" checked onchange="updateManualSetting({force_continue: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkBlockRiskyFallbacks" title="识别或刷新异常时，只复核原动作，不改卖其他干员、不下人、不换穿装备。">
+              <span>高危动作额外屏蔽</span>
+              <small id="riskyFallbackHint">异常时生效</small>
+              <input type="checkbox" role="switch" id="chkBlockRiskyFallbacks" checked aria-describedby="riskyFallbackHint" onchange="updateManualSetting({block_risky_fallbacks: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkClickInspect" title="原生抓包回执超时后自动检查画面，有明确干员时点开详情查名。">
+              <span>识别不清时点详情栏查名</span>
+              <small>辅助校验卡名</small>
+              <input type="checkbox" role="switch" id="chkClickInspect" checked onchange="updateManualSetting({click_inspect_uncertain: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoHandAdviceEnabled" title="默认关闭，避免全自动托管时额外计算手操建议拖慢出牌速度。独立手操监听与战斗胜率预测不受影响。">
+              <span>全自动时计算手操建议</span>
+              <small id="autoHandAdviceHint">默认关闭 · 提速</small>
+              <input type="checkbox" role="switch" id="chkAutoHandAdviceEnabled" aria-describedby="autoHandAdviceHint" onchange="updateManualSetting({auto_hand_advice_enabled: this.checked})" />
+            </label>
+            <label class="repeat-row" for="chkAutoCoopBeaconGift" title="联机同盟模拟中自动识别队友主盟约，商店出现「信标」及队友主盟约非自编高本卡时主动购入并套信标送给队友，同时己方免费二选一同等阶高本卡（低血 <= 10 或残局 < 12s 自动暂停）。">
+              <span>联机自动买信标送队友高本卡</span>
+              <small id="coopBeaconHint">仅联机生效 · 避自编</small>
+              <input type="checkbox" role="switch" id="chkAutoCoopBeaconGift" checked aria-describedby="coopBeaconHint" onchange="updateManualSetting({auto_coop_beacon_gift: this.checked})" />
+            </label>
+            <div class="repeat-row coop-beacon-tier-row">
+              <span>信标送卡最低等阶</span>
+              <small>优先 6 阶 → 5 阶</small>
+              <select id="selCoopBeaconMinTier" class="sel-inline" aria-label="信标送卡最低等阶" onchange="updateManualSetting({coop_beacon_min_tier: Number(this.value)})">
+                <option value="5" selected>5 阶及以上（推荐）</option>
+                <option value="4">4 阶及以上</option>
+                <option value="6">仅 6 阶</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </dialog>
 
-  <div id="panelEditor" class="tab-panel-shell" role="tabpanel" aria-labelledby="dtabEditor" hidden="until-found">
-    <div id="dpaneEditor" class="editor-page card">
-      <div id="memEditorCard" class="dock-pane-inner">
-        <div class="panel-head-row">
-          <span class="panel-head-title">记忆纠错</span>
-          <div class="panel-head-actions">
-            <span id="memEditorDirtyTag" class="ed-dirty-tag">未修改</span>
-            <button type="button" class="btn btn-xs" onclick="loadMemoryToEditor(true)">从当前快照载入</button>
-            <button type="button" class="btn btn-xs btn-danger" onclick="resetMemoryNow()" title="彻底清空上次残留的 AI 记忆快照与覆盖（保留预设阵容）">清空全部记忆</button>
-          </div>
-        </div>
+  <!-- ==================== 第三层：5 分类「系统设置」桌面窗口 ==================== -->
+  <dialog id="settingsDialog" class="wb-settings-modal" aria-labelledby="settingsTitle">
+    <div class="wb-settings-head">
+      <div class="wb-settings-head-left">
+        <h2 id="settingsTitle">系统设置</h2>
+        <button type="button" id="settingsBuildInfo" class="link" onclick="this.closest('dialog').close();openBuildInfo()">版本与改动 ›</button>
+      </div>
+      <div class="wb-settings-head-right">
+        <button type="button" id="settingsProgramUpdates" class="btn btn-xs"><i data-icon="refresh"></i>程序更新</button>
+        <button type="button" class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
+      </div>
+    </div>
 
-        <div class="ed-grid-4">
-          <div class="ed-field"><label for="edRound">回合 (1–15)</label><input id="edRound" type="number" min="1" max="15" autocomplete="off" placeholder="1–15…" /></div>
-          <div class="ed-field"><label for="edMoney">资金</label><input id="edMoney" type="number" min="0" autocomplete="off" placeholder="0…" /></div>
-          <div class="ed-field"><label for="edLevel">本数 (1–6)</label><input id="edLevel" type="number" min="1" max="6" autocomplete="off" placeholder="1–6…" /></div>
-          <div class="ed-field"><label for="edHp">目标生命 (HP)</label><input id="edHp" type="number" min="0" autocomplete="off" placeholder="25…" /></div>
-          <div class="ed-field"><label for="edDeployCap">部署上限 (1–12)</label><input id="edDeployCap" type="number" min="1" max="12" autocomplete="off" placeholder="8…" /></div>
-          <div class="ed-field"><label for="edUpgradeCost">升本费</label><input id="edUpgradeCost" type="number" min="0" autocomplete="off" placeholder="6…" /></div>
-          <div class="ed-field"><label for="edRefreshCost">刷新费</label><input id="edRefreshCost" type="number" min="0" autocomplete="off" placeholder="2…" /></div>
-          <div class="ed-field"><label for="edFreeRefreshes">免费刷新</label><input id="edFreeRefreshes" type="number" min="0" autocomplete="off" placeholder="0…" /></div>
-        </div>
+    <div class="wb-settings-shell">
+      <nav class="wb-settings-nav" role="tablist" aria-orientation="vertical" aria-label="系统设置分类">
+        <button type="button" id="cfgTabDevice" class="wb-cfg-nav-btn" role="tab" aria-selected="true" onclick="switchSettingsCategory('secDevice')"><i data-icon="screen"></i><span>设备与触控</span></button>
+        <button type="button" id="cfgTabPercept" class="wb-cfg-nav-btn" role="tab" aria-selected="false" onclick="switchSettingsCategory('secPercept')"><i data-icon="scan"></i><span>抓包与 AI 识图</span></button>
+        <button type="button" id="cfgTabGpu" class="wb-cfg-nav-btn" role="tab" aria-selected="false" onclick="switchSettingsCategory('secGpu')"><i data-icon="bolt"></i><span>GPU 推理加速</span></button>
+        <button type="button" id="dtabModel" class="wb-cfg-nav-btn" role="tab" aria-selected="false" onclick="switchSettingsCategory('secModelLibrary')"><i data-icon="layers"></i><span>模型库与接入</span></button>
+        <button type="button" id="cfgTabMaint" class="wb-cfg-nav-btn" role="tab" aria-selected="false" onclick="switchSettingsCategory('secMaintenance')"><i data-icon="settings"></i><span>维护与关于</span></button>
+      </nav>
 
-        <div class="ed-grid-3">
-          <div class="ed-field">
-            <label for="edStrategyId">局内策略</label>
-            <select id="edStrategyId"><option value="">保持当前/不修改</option></select>
-          </div>
-          <div class="ed-field">
-            <label for="edMapId">局内地图</label>
-            <select id="edMapId" onchange="renderEdMiniBoard()"><option value="">保持当前/不修改</option></select>
-          </div>
-          <div class="ed-field">
-            <label for="edLayers">盟约层数（可点下方快选胶囊）</label>
-            <input id="edLayers" type="text" autocomplete="off" spellcheck="false" placeholder="点下方阵营 +1，或如 炎:9…" oninput="renderEdLayerQuickBar()" />
-          </div>
-        </div>
-
-        <div id="edLayerQuickBar" class="ed-layer-bar" aria-label="核心盟约层数快选"></div>
-
-        <div class="toggles inline">
-          <label><input type="checkbox" id="edFrozen" /> 商店已冻结 (frozen)</label>
-          <label><input type="checkbox" id="edShopReplace" checked /> 全量覆盖商店 6 槽 (shop_replace)</label>
-        </div>
-
-        <!-- 1) 场上 7×4 可视化网格纠错 -->
-        <div class="ed-subbox">
-          <div class="ed-sub-hdr">
-            <b>1. 场上 7×4 虚拟网格（点击选格 · 拖拽互换 · 右键移除）</b>
-            <span id="edBoardCountHint" class="card-title-sub tnum">已记 0 人</span>
-          </div>
-          <div id="edMiniBoardGrid" class="ed-mini-board" aria-label="记忆纠错虚拟棋盘"></div>
-          <div id="edBoardInspector" class="ed-inspector">
-            <span class="muted-note">点击上方任意格位，再从下方分类库点选干员或装备即可直接填入</span>
-          </div>
-        </div>
-
-        <!-- 2) 整备区 10 格 & 第 4 行装备区 5 格可视化槽位 -->
-        <div class="ed-vslots-wrap">
-          <div class="ed-subbox">
-            <div class="ed-sub-hdr">
-              <b>2. 整备区 10 格（点格选干员 · 点 ★ 切精锐）</b>
-              <button type="button" class="btn btn-xs btn-ghost" onclick="clearEdVisualBench()">清空</button>
+      <div class="wb-settings-content">
+        <!-- 分类 1：设备与触控 -->
+        <section id="secDevice" class="wb-cfg-pane" role="tabpanel" aria-labelledby="cfgTabDevice">
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>设备连接</h3>
+              <span id="deviceDetails" class="wb-tag-pill">扫描中…</span>
+              <button type="button" class="btn btn-xs" onclick="scanDevices()">重新扫描</button>
             </div>
-            <div id="edVisualBenchGrid" class="ed-vslot-grid-10"></div>
-          </div>
-          <div class="ed-subbox">
-            <div class="ed-sub-hdr">
-              <b>3. 第 4 行装备区 5 格（点格选装）</b>
-              <button type="button" class="btn btn-xs btn-ghost" onclick="clearEdVisualEquip()">清空</button>
+            <div class="field">
+              <label for="selDevice">通道优先</label>
+              <select id="selDevice" aria-label="通道优先" onchange="scanDevices()">
+                <option value="auto">自动（MuMu 优先增强）</option>
+                <option value="adb">仅模拟器（MuMu 优先增强）</option>
+                <option value="adb-native">原生 ADB（兼容模式）</option>
+                <option value="ldplayer9">雷电 9 / 14（增强截图）</option>
+                <option value="adb-generic">通用 ADB（安卓模拟器）</option>
+                <option value="win32">仅 PC 官服 Win32 窗口</option>
+              </select>
             </div>
-            <div id="edVisualEquipGrid" class="ed-vslot-grid-5"></div>
-          </div>
-        </div>
-
-        <!-- 3) 商店 6 卡位可视化纠错 -->
-        <div class="ed-subbox">
-          <div class="ed-sub-hdr">
-            <b>4. 商店 6 卡位（点「选卡」后在下方点干员/装备，自动填名与官方费用）</b>
-            <span class="card-title-sub">留空或勾选已买表示空槽</span>
-          </div>
-          <div id="edShopGrid" class="ed-grid-6"></div>
-        </div>
-
-        <!-- 4) 预设同款多维分类点选库 -->
-        <div class="ed-picker-box" id="edVisualPicker" aria-label="记忆纠错分类选卡库">
-          <div class="ed-picker-head">
-            <div class="ed-picker-tools">
-              <span id="edTargetPill" class="ed-target-pill">目标：棋盘 (0,0) · 干员</span>
-              <div class="seg-switch" id="edPickerKindTabs" role="group" aria-label="选择干员或装备">
-                <button type="button" class="seg-btn active" data-kind="op" onclick="setEdPickerKind('op')">选干员 <span id="edOpCntTag" class="tnum">0</span></button>
-                <button type="button" class="seg-btn" data-kind="eq" onclick="setEdPickerKind('eq')">选装备 <span id="edEqCntTag" class="tnum">0</span></button>
+            <div id="genericAdbField" class="field" hidden>
+              <label for="adbAddress">模拟器实例</label>
+              <input type="text" id="adbAddress" autocomplete="off" spellcheck="false" maxlength="24"
+                     aria-describedby="adbHelp" placeholder="自动选择唯一实例，也可填本机 ADB 端口" />
+              <div id="adbHelp" class="field-hint">请在模拟器中开启本地 ADB 调试。多开时点选下方实例，或填写端口号。</div>
+            </div>
+            <div id="ldTouchField" class="field" hidden>
+              <label for="selLdTouch">雷电触控方式</label>
+              <select id="selLdTouch">
+                <option value="auto">自动（优先 Minitouch）</option>
+                <option value="minitouch">Minitouch</option>
+                <option value="maatouch">MaaTouch</option>
+              </select>
+              <small class="quick-add">开启本地 ADB 调试，多开时点选下方实例。实际截图和触控方式见运行日志。</small>
+            </div>
+            <div id="win32InputField" class="field">
+              <label id="lblWin32Input">PC 官服输入方式</label>
+              <div id="win32InputSwitch" class="packet-preset-switch" role="radiogroup" aria-labelledby="lblWin32Input" aria-describedby="win32InputHelp">
+                <button type="button" class="packet-preset-btn active" role="radio" data-win32-input="seize" aria-checked="true" onclick="selectWin32Input('seize')">前台（推荐）</button>
+                <button type="button" class="packet-preset-btn" role="radio" data-win32-input="anchored_touch" aria-checked="false" onclick="selectWin32Input('anchored_touch')">后台触控</button>
+                <button type="button" class="packet-preset-btn" role="radio" data-win32-input="window_pos" aria-checked="false" onclick="selectWin32Input('window_pos')">后台（实验）</button>
               </div>
+              <small id="win32InputHelp" class="quick-add">前台模式接管鼠标并支持快捷键；后台触控不抢鼠标，需保持游戏 16:9 窗口未最小化。</small>
             </div>
-            <div class="ed-picker-tools">
-              <label class="inline-check" title="填入整备区、装备区或商店槽位后自动选中下一个空槽">
-                <input type="checkbox" id="chkEdAutoAdvance" checked /> 填后跳下一空槽
+            <div id="deviceList" class="device-box" aria-live="polite">正在扫描本机模拟器与《明日方舟》窗口…</div>
+          </div>
+
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>触控、快捷键与缩放偏好</h3>
+            </div>
+            <div class="wb-switch-list">
+              <label class="repeat-row" for="chkHotkeys">
+                <span>Win32 快捷键加速</span>
+                <small>D 刷店 / S 冻结 / A 调度 / C 就绪 / X 卖牌</small>
+                <input type="checkbox" role="switch" id="chkHotkeys" checked />
               </label>
-              <div class="op-search-box ed-picker-search">
-                <input type="search" id="inpEdPickerSearch" autocomplete="off" spellcheck="false" placeholder="筛选名称/职业/盟约…" aria-label="筛选纠错干员或装备" oninput="renderEdVisualPicker()" />
-              </div>
+              <label class="repeat-row" for="chkResetMemoryOnStart">
+                <span>启动前重置记忆</span>
+                <small>每局干净开局</small>
+                <input type="checkbox" role="switch" id="chkResetMemoryOnStart" checked />
+              </label>
+              <label class="repeat-row" for="chkBoardVerifyHighRisk" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量">
+                <span>仅高危格回核 · 提速</span>
+                <small>减少回合初点查</small>
+                <input type="checkbox" role="switch" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />
+              </label>
             </div>
-          </div>
-          <div class="ed-picker-filters">
-            <div class="seg-switch" id="edPickerDimTabs" role="group" aria-label="纠错分类维度"></div>
-            <div class="mini-pill-group" id="edPickerPoolFilter" aria-label="卡池筛选">
-              <button type="button" class="mini-pill active" data-pool="all" onclick="setEdPickerPool('all')">全池</button>
-              <button type="button" class="mini-pill" data-pool="std" onclick="setEdPickerPool('std')">常规</button>
-              <button type="button" class="mini-pill" data-pool="diy" onclick="setEdPickerPool('diy')">5阶自选</button>
-            </div>
-          </div>
-          <div id="edPickerSubBar" class="op-subbar" role="group" aria-label="纠错子分类"></div>
-          <div id="edPickerScroll" class="ed-picker-scroll">
-            <div class="ed-picker-empty">正在加载官方干员与装备目录…</div>
-          </div>
-        </div>
-
-        <!-- 折叠保留原纯文本直改表单（双向同步，兼容手动粘贴与自动化用例） -->
-        <details class="ed-raw-fold">
-          <summary>
-            <span>高级：展开纯文本直改框（与上方可视化网格实时同步）</span>
-            <span aria-hidden="true">▾</span>
-          </summary>
-          <div class="ed-grid-4">
-            <div class="ed-field"><label for="edBoardCol">列 col (0–6)</label><input id="edBoardCol" type="number" min="0" max="6" value="0" /></div>
-            <div class="ed-field"><label for="edBoardRow">行 row (0–3)</label><input id="edBoardRow" type="number" min="0" max="3" value="0" /></div>
-            <div class="ed-field"><label for="edBoardName">干员名</label><input id="edBoardName" type="text" autocomplete="off" spellcheck="false" placeholder="如：镜匠…" /></div>
-            <div class="ed-field">
-              <label for="edBoardFacing">朝向</label>
-              <select id="edBoardFacing">
-                <option value="right">右 (→)</option>
-                <option value="left">左 (←)</option>
-                <option value="up">上 (↑)</option>
-                <option value="down">下 (↓)</option>
+            <div class="field settings-scale-row" style="margin-top:10px">
+              <label for="selScale">游戏 UI 缩放</label>
+              <select id="selScale" class="sel-inline">
+                <option value="1.0">100%</option>
+                <option value="0.9">90%</option>
               </select>
             </div>
           </div>
-          <div class="ed-raw-actions">
-            <label class="inline-check"><input type="checkbox" id="edBoardElite" /> ★ 精锐</label>
-            <input id="edBoardEquips" class="ed-raw-equips" type="text" autocomplete="off" spellcheck="false" placeholder="装备（逗号分隔，最多 2 件，如：精准狙击镜, 坚守盾牌）…" aria-label="干员装备" />
-            <button type="button" class="btn btn-xs btn-sync" onclick="upsertEditorBoardCell()">添加/更新格位</button>
-            <button type="button" class="btn btn-xs" onclick="removeEditorBoardCell()">移除该格</button>
-          </div>
-          <div id="edBoardList" class="mem-chip-list"></div>
-          <div class="row-2">
-            <div class="ed-field"><label for="edBenchInput">整备区文本 (例: 0:诗怀雅, 1:烈夏★)</label><input id="edBenchInput" type="text" autocomplete="off" spellcheck="false" placeholder="0:诗怀雅, 1:烈夏★…" oninput="syncEdBenchFromText()" /></div>
-            <div class="ed-field"><label for="edEquipInput">装备区文本 (例: 0:精准狙击镜)</label><input id="edEquipInput" type="text" autocomplete="off" spellcheck="false" placeholder="0:精准狙击镜…" oninput="syncEdEquipFromText()" /></div>
-          </div>
-        </details>
+        </section>
 
-        <div class="ed-submit-row">
-          <button id="btnApplyAiMemory" type="button" class="btn btn-ok" onclick="submitMemoryOverride(true)">应用覆盖并重算决策</button>
-          <button id="btnApplyAiMemoryOnly" type="button" class="btn btn-sync" onclick="submitMemoryOverride(false)">仅覆盖记忆</button>
-          <button id="btnClearAiMemory" type="button" class="btn btn-warn" onclick="clearMemoryOverride()">解锁恢复自动 OCR</button>
-        </div>
-        <div id="memPredictResult" class="ed-predict-box" style="display:none"></div>
+        <!-- 分类 2：抓包与 AI 识图 -->
+        <section id="secPercept" class="wb-cfg-pane" role="tabpanel" aria-labelledby="cfgTabPercept" hidden>
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>抓包加速网卡与数据源</h3>
+              <button type="button" id="btnProbeRefresh" class="btn btn-xs" onclick="probePacketEnvironment(true)" title="重新检测本机抓包网卡、Npcap 与 ETW 环境">重新检测</button>
+            </div>
+            <div id="packetSourceRow" class="packet-source-row wb-pkt-full">
+              <div id="packetEngineSwitch" class="packet-preset-switch packet-engine-switch" role="group" aria-label="抓包后端">
+                <button type="button" class="packet-preset-btn active" data-packet-engine="native" aria-pressed="true" onclick="selectPacketEngine('native')">原生 · Python</button>
+                <button type="button" class="packet-preset-btn" data-packet-engine="node" aria-pressed="false" onclick="selectPacketEngine('node')">Node.js · 实验</button>
+              </div>
+              <div id="packetProbeCard" class="packet-probe-card" aria-live="polite">
+                <div class="packet-probe-head">
+                  <span class="packet-probe-title"><i class="packet-probe-dot"></i><span id="packetProbeBadge">自动监听 · TCP 6000–6009 / 6100–6109</span></span>
+                </div>
+                <div id="packetProbeSummary" class="packet-probe-summary">免填端口 · 进局自动识别 MuMu12 / PC 官服</div>
+                <button type="button" id="btnNpcapHelp" class="packet-probe-refresh" hidden onclick="copyNpcapPage()" title="https://npcap.com/#download">复制 Npcap 官网地址</button>
+              </div>
+              <div id="packetPresetSwitch" class="packet-preset-switch" role="group" aria-label="实机抓包模式">
+                <button type="button" id="btnPktAuto" class="packet-preset-btn active" data-packet-source="live://auto" aria-pressed="true" onclick="selectPacketLivePreset('live://auto')">自动 (推荐)</button>
+                <button type="button" id="btnPktEtw" class="packet-preset-btn" data-packet-source="live://etw" aria-pressed="false" onclick="selectPacketLivePreset('live://etw')">ETW 全网卡</button>
+                <button type="button" id="btnPktNpc" class="packet-preset-btn" data-packet-source="live://npcap" aria-pressed="false" onclick="selectPacketLivePreset('live://npcap')">Npcap</button>
+              </div>
+              <details id="packetAdvancedFold" class="packet-adv-fold">
+                <summary class="packet-adv-summary">
+                  <span>高级源 / 离线回放</span>
+                  <span id="packetSourceTag" class="packet-adv-tag tnum">live://auto</span>
+                </summary>
+                <div class="packet-adv-body">
+                  <input type="text" id="inpPacketSource" autocomplete="off" spellcheck="false" placeholder="留空按上方模式自动监听，或填 pcap:// / replay:// / udp://" aria-label="抓包数据源地址" oninput="onPacketCustomSourceInput()" />
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <div class="wb-drawer-card" id="secVisionAi">
+            <div class="wb-card-subhead">
+              <h3>AI 辅助识图与 OCR 模型</h3>
+              <span id="vaiSummaryMeta" class="wb-tag-pill"><span id="vaiMode">全量 OCR</span></span>
+            </div>
+            <label class="repeat-row" for="chkVisionAiEnabled">
+              <span>AI 辅助识图</span>
+              <small>默认关闭 · 纯 OCR 更稳</small>
+              <input type="checkbox" role="switch" id="chkVisionAiEnabled" aria-describedby="vaiHint" onchange="updateManualSetting({vision_ai_enabled: this.checked})" />
+            </label>
+            <p class="field-hint" id="vaiHint">关闭时使用全量 OCR 与详情核对。开启后，已安装的模型会辅助识别商店、棋盘、装备和数字。</p>
+            <div class="wb-pill-wrap">
+              <span id="vaiShopBadge" class="info-pill">商店卡面: 检测中</span>
+              <span id="vaiFieldBadge" class="info-pill">棋盘小人: 检测中</span>
+              <span id="vaiEquipBadge" class="info-pill">装备栏: 检测中</span>
+              <span id="vaiOcrBadge" class="info-pill">轻量 OCR: 检测中</span>
+            </div>
+            <div class="wb-btn-row">
+              <button type="button" id="btnInstallVisionAi" class="btn btn-xs btn-primary" onclick="installVisionAiPack('all')">一键下载/校验视觉模型</button>
+              <button type="button" id="btnInstallOcrV6" class="btn btn-xs" onclick="installVisionAiPack('ocr_ai')">升级 PP-OCRv6 轻量识字</button>
+              <span id="vaiInstallStatus" class="field-hint" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 分类 3：GPU 推理加速 -->
+        <section id="secGpu" class="wb-cfg-pane" role="tabpanel" aria-labelledby="cfgTabGpu" hidden>
+          <div class="wb-drawer-card" id="gpuPanel">
+            <div class="wb-card-subhead">
+              <h3>DirectML GPU 推理加速</h3>
+              <span id="gpuBadge" class="wb-tag-pill">读取中…</span>
+            </div>
+            <fieldset id="gpuFields" disabled>
+              <label class="gpuMain"><span>使用 DirectML 加速</span><input type="checkbox" role="switch" id="gpuEnabled"></label>
+              <div class="field"><label for="gpuDevice">推理设备</label><select id="gpuDevice" data-native-select><option value="-1">自动选择</option></select></div>
+              <div class="gpuGrid">
+                <label><input type="checkbox" data-accel="ocr">Maa OCR</label>
+                <label><input type="checkbox" data-accel="vision">视觉识别</label>
+                <label><input type="checkbox" data-accel="policy">ONNX 策略</label>
+                <label><input type="checkbox" data-accel="native">原生经济网络</label>
+              </div>
+              <small>原生模型共用一个引擎，GPU 只加速经济编码层。初始化失败时自动回退 CPU。保存后下次启动对局生效。</small>
+              <div id="gpuCurrent" hidden></div>
+              <div class="gpuActions">
+                <button class="btn btn-sm" type="button" id="gpuTest">性能测试</button>
+                <button class="btn btn-sm btn-primary" type="button" id="gpuSave">保存设置</button>
+              </div>
+            </fieldset>
+            <div id="gpuMsg" role="status" aria-live="polite"></div>
+            <div id="gpuResults" hidden></div>
+          </div>
+        </section>
+
+        <!-- 分类 4：模型库与外部接入（从原「局内详情」弹窗迁入正位！） -->
+        <section id="secModelLibrary" class="wb-cfg-pane" role="tabpanel" aria-labelledby="dtabModel" hidden>
+          <div class="wb-drawer-card">
+            <section id="modelLibrary" aria-label="模型下载与版本管理">
+              <div class="library-bar">
+                <div>
+                  <b class="panel-head-title">模型下载与版本管理</b>
+                  <div class="library-count" id="libraryCount"></div>
+                </div>
+                <div class="library-actions">
+                  <button class="btn btn-sm" type="button" id="libraryImport" aria-expanded="false">本地导入</button>
+                  <button class="btn btn-sm btn-primary" type="button" id="librarySync">检查更新</button>
+                </div>
+              </div>
+              <div class="library-import" id="libraryImportPanel" hidden>
+                <label for="libraryFile">选择一个 .shmodel 模型包，或一个 ONNX 和同名的 .facing.npz、.item.npz 配套文件。</label>
+                <input type="file" id="libraryFile" accept=".shmodel,.onnx,.npz" multiple />
+                <div id="libraryFields" hidden>
+                  <label>显示名称<input id="libraryName" maxlength="80" autocomplete="off" /></label>
+                  <label>模型 ID<input id="librarySlug" maxlength="46" placeholder="小写英文、数字、_ 或 -" autocomplete="off" /></label>
+                  <label>版本号<input id="libraryVersion" maxlength="64" value="1" autocomplete="off" /></label>
+                </div>
+                <div id="libraryPreview" aria-live="polite"></div>
+                <div id="libraryTarget"></div>
+                <div class="library-bar">
+                  <small>仅在本机处理。导入会运行一次推理检查，请确认来源可信。</small>
+                  <div class="library-actions">
+                    <button type="button" class="btn btn-sm" id="libraryCancel">取消</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="libraryConfirm" disabled>确认导入</button>
+                  </div>
+                </div>
+              </div>
+              <div class="library-tools" id="libraryTools" hidden>
+                <input type="search" id="librarySearch" aria-label="搜索模型" placeholder="搜索名称、引擎或 ID" />
+                <div id="libraryFilters" role="group" aria-label="筛选模型">
+                  <button type="button" data-filter="all" aria-pressed="true">模型包</button>
+                  <button type="button" data-filter="local" aria-pressed="false">本机</button>
+                  <button type="button" data-filter="updates" aria-pressed="false">可更新</button>
+                  <button type="button" data-filter="community" aria-pressed="false" hidden>社区</button>
+                </div>
+              </div>
+              <div class="library-cloud" id="libraryCloud" hidden>
+                <div class="library-cloud-status" id="libraryCloudStatus" role="status" aria-live="polite"></div>
+                <button type="button" class="btn btn-xs" id="librarySeen" hidden>标为已读</button>
+              </div>
+              <div id="libraryNotice" role="status" aria-live="polite"></div>
+              <div id="libraryRows"></div>
+              <details class="library-help">
+                <summary>离线安装和命令行导入</summary>
+                <p>在源码根目录运行以下命令。离线目录需包含同一版的 catalog.json 和配套 ZIP。仅导入来源可信、符合卫戍接口的 ONNX。</p>
+                <code>python stronghold_maa/model_library.py install metav3_split_d2 --from-dir D:\StrongholdModels</code>
+                <code>python stronghold_maa/model_library.py import-onnx D:\AI\agent.onnx --id demo --version 1</code>
+              </details>
+            </section>
+          </div>
+
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>当前引擎与模型状态</h3>
+              <button type="button" class="btn btn-xs" onclick="loadMeta()">重新扫描模型</button>
+            </div>
+            <div id="modelInfo" class="model-info">正在读取本地模型信息…</div>
+            <div class="dock-coop-sec" id="coopCompareSection" style="margin-top:12px">
+              <div class="dock-coop-bar">
+                <div class="dock-coop-title"><b>单人 / 联机通用模型</b></div>
+              </div>
+              <div id="coopModelGrid" class="coop-grid">
+                <div class="coop-empty">正在读取最新通用 AI 模型列表…</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 分类 5：维护与关于 -->
+        <section id="secMaintenance" class="wb-cfg-pane" role="tabpanel" aria-labelledby="cfgTabMaint" hidden>
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>日常维护与缓存清理</h3>
+            </div>
+            <div class="wb-btn-row">
+              <button id="btnResetMemoryNow" class="btn btn-sm" onclick="resetMemoryNow()">重置对局记忆</button>
+              <button id="btnCleanCache" class="btn btn-sm" onclick="cleanCache()">清理缓存 <span id="cacheSizeTxt">0 MB</span></button>
+            </div>
+          </div>
+
+          <div class="wb-drawer-card" id="secSlimWorkbench">
+            <div class="wb-card-subhead">
+              <h3>轻量架构与磁盘瘦身</h3>
+              <span id="slimSummaryMeta" class="wb-tag-pill">零 Qt 轻外壳 · 硬链接去重</span>
+            </div>
+            <div id="slimMetricsBox" class="context-note is-passive">点击「体检磁盘占用」查看 PySide6、重复模型副本与调试包体积。</div>
+            <div class="wb-btn-row" style="margin-top:10px">
+              <button type="button" id="btnAnalyzeSlim" class="btn btn-xs" onclick="analyzeWorkbenchSlim()">体检磁盘占用</button>
+              <button type="button" id="btnDedupModels" class="btn btn-xs btn-primary" onclick="runModelHardlinkDedup()">硬链接去重模型</button>
+              <button type="button" id="btnRestoreModels" class="btn btn-xs" onclick="runModelLinkAction('restore')">还原独立副本</button>
+              <button type="button" id="btnCleanQtDebug" class="btn btn-xs" onclick="runCleanQtDebug()">清理 Qt 调试包</button>
+              <span id="slimActionStatus" class="field-hint" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+
+          <div class="wb-drawer-card">
+            <div class="wb-card-subhead">
+              <h3>许可与源码</h3>
+              <span class="wb-tag-pill">AGPLv3</span>
+            </div>
+            <p class="muted-note">本工具免费，无需购买激活码。© 2026 Arknights Stronghold AI contributors</p>
+            <p class="muted-note">原创代码按 AGPLv3 提供，可依协议修改和再分发，不提供担保。完整条款与组件署名见根目录的 LICENSE 和 NOTICE.md。</p>
+            <p class="muted-note">Python 源码随程序提供，网页组件源码和构建步骤在 stronghold_maa/frontend。AlphaArk 原模型权重另受 CC BY-NC 4.0 限制。</p>
+          </div>
+        </section>
       </div>
     </div>
-  </div>
-  <!-- end-source-editor -->
+  </dialog>
+
   <dialog id="buildInfoDialog" aria-labelledby="buildInfoTitle">
     <div class="section-title">
       <h2 id="buildInfoTitle">本版改动</h2>
@@ -789,59 +1173,24 @@
     <p id="buildDetails"></p>
     <p id="buildHealth" role="status"></p>
     <dl>
-      <dt>自动表情</dt>
-      <dd>修复同一账户切换管理员和普通启动后新偏好可能无法读取的问题。左下角点「自动表情」可查看原因，权限恢复后会重读。开场、战斗胜利和战斗失利各选 1 到 6 号，默认关闭，仅联机自动托管时发送。</dd>
-      <dt>单人模拟榜</dt>
-      <dd>「工作台可用」按本机能选的基础模型原配权重单独排名，固定开局单列。切换到「历史全榜」，勾选「只看本次补测」可查新增 102 种搭配、3,264 局。点模型名看逐局分数。</dd>
-      <dt>完整版首次启动</dt>
-      <dd>从命令行首次运行也会先准备预装模型，修复战斗预测可能与后续运行不一致的问题。</dd>
+      <dt>精炼作战台重构</dt>
+      <dd>移除无用的「预设」分页；高频主模型与思考滑条整合至左侧发射台；右侧直接内嵌「实时日志 / 局内阵容 / 实机画面 / 战斗预测 / 人工接管」五页签；所有调参和 12 项托管开关统一收归「策略与偏好」侧抽屉，低频项归入 5 分类「系统设置」。</dd>
+      <dt>AI 摆位思路复盘</dt>
+      <dd>顶栏「摆位复盘」提供双 7×4 棋盘并排对比、逐干员事实翻译与反事实对比视图。</dd>
       <dt>战斗建议</dt>
-      <dd>含模型完整版由啊噗噜派 0.6 给出最多三条可执行建议。「决策顺序」显示当前托管模型的实际选择。</dd>
-      <dt>策略技能</dt>
-      <dd>单人 60 种策略已标明点击、滑动、被动或随机指令。主动技能按目标和可用次数操作，杜遥夜会额外检查刷新费用。</dd>
-      <dt>AlphaArk 0.4.0</dt>
-      <dd>在基础模型中选择已安装的 v0.4.0。单人和联机共用一套权重，按模式选择叠层表。兼容模型可选 GenRS5，选「跟随经济模型」恢复原配。</dd>
+      <dd>含模型完整版由啊噗噜派 0.7 给出最多三条可执行建议；全自动托管时默认关闭手操建议以提速，可在「策略与偏好 → 托管与容错」按需开启。</dd>
       <dt>显卡加速</dt>
-      <dd>右上角「设备与偏好」展开「GPU 推理加速」，可先测速度再选模块。默认关闭，与窗口渲染设置分开。</dd>
-      <dt>回执保护</dt>
-      <dd>卖出后紧跟相同的摆位回包时保留成交依据。手动操作后点「强制继续」会核对本人新库存，作废原卖出时本回合不再自动卖人。联机穿装后等镜头恢复再拖动。</dd>
-      <dt>商店刷新</dt>
-      <dd>先复核货架、余额和免费次数。只有确认漏点且按钮仍可用时才补点一次。刷新结果不清时暂停自动卖牌。</dd>
-      <dt>对局恢复</dt>
-      <dd>改进雷电 14 和 MuMu 的设备识别。新增伊桑赠装合成、通讯机三连的回执核对，首领战穿装后会等镜头恢复。</dd>
-      <dt>更新镜像</dt>
-      <dd>在「程序更新」可开启 GitHub 镜像，程序和模型库共用，默认关闭。仅在信任镜像站时开启。</dd>
-      <dt>联机首领战</dt>
-      <dd>第 15 回合棋盘越界时，抓包模式会比对上一回合的全队位置。确认整体偏移后再校准，无法确认的格位保留占位。</dd>
-      <dt>模型系列</dt>
-      <dd>主选、备选、权重和模型库按名称前缀分组。在模型库输入系列名可筛选同系列模型，自动换模顺序不变。</dd>
-      <dt>联机商店</dt>
-      <dd>手选完晋升牌后停止旧操作。刷新超时后核实本人货架和余额，再交给模型判断。PC 快捷键用 S 冻结，D 刷新。</dd>
-      <dt>盟约偏好</dt>
-      <dd>选择支持盟约偏好的模型后，在左下角的「盟约偏好」下拉框搜索并多选，清空后由模型决定。保命血线和摆位候选上限也在这里调整。</dd>
-      <dt>铃兰与抓包</dt>
-      <dd>「御守之力」按本人回合核对技能次数，识图时复核图标冷却。修复新抓包会话状态文件可能无法读取的问题。</dd>
-      <dt>叙拉古首领摆位</dt>
-      <dd>第 1～13 回合用 gen3，第 14 回合和已知核心的第 15 回合用 told1。核心未知时用 lead2。可在「查看与导入权重」中核对。</dd>
-      <dt>开局搭配</dt>
-      <dd>叙拉古 V23 固定用铃兰，维多利亚 V1 固定用变形者集群。</dd>
-      <dt>共用模型和策略</dt>
-      <dd>个人和联合模拟共用偏好。固定搭配被禁或被队友选走时，可按顺位临时换模。切回通用模型后恢复手选策略。</dd>
-      <dt>经济和摆位权重</dt>
-      <dd>在右侧选择兼容的模型，点「查看与导入权重」。深度思考的三档摆位偏好移到了左侧「操作偏好」。</dd>
-      <dt>外部大模型</dt>
-      <dd>在右侧配置 Codex、Antigravity 或 Claude Code 的 MCP 接入，也可填 API 地址、模型和密钥。</dd>
-      <dt>识图和联机</dt>
-      <dd>在「校准」里点「AI 校准」试读卡面与资金。选奖可辨认两种六格布局，等待队友时暂停选择。</dd>
-      <dt>日志和运行</dt>
-      <dd>右侧默认显示设置。点「展开日志」查看记录。原生权重共用 Rust 引擎，识图和对局模块按需加载。</dd>
+      <dd>右上角「系统设置 → GPU 推理加速」可先测速度再选模块，支持 DirectML 加速与自动回退 CPU。</dd>
+      <dt>回执与稳定性</dt>
+      <dd>支持「回执超时按影子继续」与「卡住自动重启实机」，单帧 OCR 校验商店与干员朝向，防止 R14/R15 回执卡死。</dd>
     </dl>
     <div class="build-shortcuts">
       <button type="button" class="btn btn-sm" onclick="byId('buildInfoDialog').close();switchMainTab('calibration')">打开校准</button>
       <button type="button" class="btn btn-sm" onclick="byId('buildInfoDialog').close();openExternalDialog()">外部接入</button>
-      <button type="button" class="btn btn-sm btn-primary" onclick="byId('buildInfoDialog').close();switchMainTab('main');toggleLogs(false)">查看对局设置</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="byId('buildInfoDialog').close();openStrategyDrawer()">打开策略与偏好</button>
     </div>
   </dialog>
+
   <dialog id="programUpdates" aria-labelledby="updatesTitle">
     <div class="section-title">
       <h2 id="updatesTitle">程序更新</h2>
@@ -881,8 +1230,8 @@
       <div id="updateConfirmBox" hidden>
         <p id="updateWarning"></p>
         <div class="update-actions">
-          <button class="btn btn-sm" type="button" id="updateBack">返回</button>
-          <button class="btn btn-sm btn-primary" type="button" id="updateConfirm">确认</button>
+          <button type="button" class="btn btn-sm" id="updateBack">返回</button>
+          <button type="button" class="btn btn-sm btn-primary" id="updateConfirm">确认</button>
         </div>
       </div>
     </div>
@@ -891,427 +1240,118 @@
       <span id="updatePercent"></span>
     </div>
     <div class="update-actions" id="updateActions">
-      <button class="btn btn-sm" type="button" id="updateCancel" hidden>取消操作</button>
-      <button class="btn btn-sm" type="button" id="updateFolder" hidden>打开下载目录</button>
-      <button class="btn btn-sm btn-primary" type="button" id="updateDownload" hidden>下载并校验</button>
-      <button class="btn btn-sm btn-primary" type="button" id="updateInstall" hidden>安装</button>
+      <button type="button" class="btn btn-sm" id="updateCancel" hidden>取消操作</button>
+      <button type="button" class="btn btn-sm" id="updateFolder" hidden>打开下载目录</button>
+      <button type="button" class="btn btn-sm btn-primary" id="updateDownload" hidden>下载并校验</button>
+      <button type="button" class="btn btn-sm btn-primary" id="updateInstall" hidden>安装</button>
     </div>
   </dialog>
-
-  <dialog id="settingsDialog" aria-labelledby="settingsTitle">
-    <div class="section-title">
-      <h2 id="settingsTitle">设备与偏好</h2>
-      <button type="button" id="settingsProgramUpdates" class="link"><i data-icon="refresh"></i>程序更新</button>
-      <button class="icon-btn" aria-label="关闭设置" onclick="this.closest('dialog').close()"><i data-icon="close"></i></button>
-    </div>
-    <button type="button" id="settingsBuildInfo" class="link" onclick="this.closest('dialog').close();openBuildInfo()">版本与改动 ›</button>
-
-    <details class="rail-fold" open>
-      <summary>
-        <span>设备连接</span>
-        <span class="fold-meta"><span id="deviceDetails">扫描中…</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <div class="settings-row-top">
-          <span>通道优先</span>
-          <button type="button" class="btn btn-xs" onclick="scanDevices()">重新扫描</button>
-        </div>
-        <div class="field">
-          <select id="selDevice" aria-label="通道优先" onchange="scanDevices()">
-            <option value="auto">自动（MuMu 优先增强）</option>
-            <option value="adb">仅模拟器（MuMu 优先增强）</option>
-            <option value="adb-native">原生 ADB（兼容模式）</option>
-            <option value="ldplayer9">雷电 9 / 14（增强截图）</option>
-            <option value="adb-generic">通用 ADB（安卓模拟器）</option>
-            <option value="win32">仅 PC 官服 Win32 窗口</option>
-          </select>
-        </div>
-        <div id="genericAdbField" class="field" hidden>
-          <label for="adbAddress">模拟器实例</label>
-          <input type="text" id="adbAddress" autocomplete="off" spellcheck="false" maxlength="24"
-                 aria-describedby="adbHelp" placeholder="自动选择唯一实例，也可填本机 ADB 端口" />
-          <div id="adbHelp">请在模拟器中开启本地 ADB 调试。多开时点选下方实例，或填写端口号。</div>
-        </div>
-        <div id="ldTouchField" class="field" hidden>
-          <label for="selLdTouch">雷电触控方式</label>
-          <select id="selLdTouch">
-            <option value="auto">自动（优先 Minitouch）</option>
-            <option value="minitouch">Minitouch</option>
-            <option value="maatouch">MaaTouch</option>
-          </select>
-          <small class="quick-add">开启本地 ADB 调试，多开时点选下方实例。实际截图和触控方式见运行日志。</small>
-        </div>
-        <div id="win32InputField" class="field">
-          <label id="lblWin32Input">PC 官服输入方式</label>
-          <div id="win32InputSwitch" class="packet-preset-switch" role="radiogroup" aria-labelledby="lblWin32Input" aria-describedby="win32InputHelp">
-            <button type="button" class="packet-preset-btn active" role="radio" data-win32-input="seize" aria-checked="true" onclick="selectWin32Input('seize')">前台（推荐）</button>
-            <button type="button" class="packet-preset-btn" role="radio" data-win32-input="anchored_touch" aria-checked="false" onclick="selectWin32Input('anchored_touch')">后台触控</button>
-            <button type="button" class="packet-preset-btn" role="radio" data-win32-input="window_pos" aria-checked="false" onclick="selectWin32Input('window_pos')">后台（实验）</button>
-          </div>
-          <small id="win32InputHelp" class="quick-add">前台模式接管鼠标并支持快捷键；后台触控（AnchoredTouch）不抢鼠标，需保持游戏 16:9 窗口未最小化。</small>
-        </div>
-        <div id="deviceList" class="device-box" aria-live="polite">正在扫描本机模拟器与《明日方舟》窗口…</div>
-      </div>
-    </details>
-
-    <details class="rail-fold" id="gpuPanel">
-      <summary><span>GPU 推理加速</span><span class="fold-meta"><span id="gpuBadge">读取中…</span><span class="fold-caret" aria-hidden="true">▾</span></span></summary>
-      <div class="rail-fold-body">
-        <fieldset id="gpuFields" disabled>
-          <label class="gpuMain"><span>使用 DirectML 加速</span><input type="checkbox" role="switch" id="gpuEnabled"></label>
-          <div class="field"><label for="gpuDevice">推理设备</label><select id="gpuDevice" data-native-select><option value="-1">自动选择</option></select></div>
-          <div class="gpuGrid">
-            <label><input type="checkbox" data-accel="ocr">Maa OCR</label>
-            <label><input type="checkbox" data-accel="vision">视觉识别</label>
-            <label><input type="checkbox" data-accel="policy">ONNX 策略</label>
-            <label><input type="checkbox" data-accel="native">原生经济网络</label>
-          </div>
-          <small>原生模型共用一个引擎，GPU 只加速经济编码层。初始化失败时自动回退 CPU。保存后下次启动对局生效。</small>
-          <div id="gpuCurrent" hidden></div>
-          <div class="gpuActions">
-            <button class="btn btn-sm" type="button" id="gpuTest">性能测试</button>
-            <button class="btn btn-sm btn-primary" type="button" id="gpuSave">保存设置</button>
-          </div>
-        </fieldset>
-        <div id="gpuMsg" role="status" aria-live="polite"></div>
-        <div id="gpuResults" hidden></div>
-      </div>
-    </details>
-    <details class="rail-fold" id="avoidPanel" open>
-      <summary>
-        <span>避开阵营</span>
-        <span class="fold-meta"><span id="avoidCount">未禁用任何阵营</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <div id="avoidModeHint" class="context-note is-passive">已保留阵营选择。切换到规则辅助或规则脚本后生效。</div>
-        <div id="avoidChips" class="chip-wrap"></div>
-      </div>
-    </details>
-
-    <details class="rail-fold" id="readyReviewPanel" open>
-      <summary>
-        <span>准备前复核</span>
-        <span class="fold-meta"><span id="rrPreference">模型原序</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body rr-settings">
-        <label class="remember"><input type="checkbox" id="chkReadyReview" aria-describedby="rrHelp" disabled />为兼容方案启用准备门槛</label>
-        <p class="rr-help" id="rrHelp">默认关闭，托管执行模型排在最前的可用动作。</p>
-        <fieldset id="rrOptions" disabled hidden>
-          <div class="rr-limit">
-            <label for="rrPct">准备占比低于</label>
-            <input type="range" id="rrSlider" aria-label="准备占比门槛" min="1" max="100" step="1" />
-            <span><input type="number" id="rrPct" min="1" max="100" step="1" inputmode="numeric" />%</span>
-          </div>
-          <div class="rr-actions-title">
-            <strong>可放行的动作</strong>
-            <button type="button" id="rrAll">全选</button>
-            <button type="button" id="rrSafe">不卖不撤</button>
-            <button type="button" id="rrNone">清空</button>
-          </div>
-          <div id="rrKinds" role="group" aria-label="低于门槛时可替代准备的动作">
-            <label><input type="checkbox" value="buy" />购买</label>
-            <label><input type="checkbox" value="refresh" />刷新</label>
-            <label><input type="checkbox" value="level" />升本</label>
-            <label><input type="checkbox" value="freeze" />冻结</label>
-            <label><input type="checkbox" value="field" />上场</label>
-            <label><input type="checkbox" value="equip" />穿装</label>
-            <label><input type="checkbox" value="link" />摆位关联</label>
-            <label><input type="checkbox" value="bench" />撤回</label>
-            <label><input type="checkbox" value="sell" />卖牌</label>
-          </div>
-          <p id="rrScope" class="rr-help"></p>
-        </fieldset>
-        <p id="rrSaveStatus" role="status" hidden></p>
-      </div>
-    </details>
-
-    <details class="rail-fold" open>
-      <summary>
-        <span>战斗推演摆位</span>
-        <span class="fold-meta">采购结束后<span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <div class="toggles">
-
-          <label class="remember" title="采购阶段只跑经济模型并快捷落位，全部采购完成后再一次性切换摆位模型并开启推演，大幅减少多余拖拉与二次换位"><input type="checkbox" id="chkDeferPlacement" checked onchange="updateManualSetting({defer_placement_after_econ: this.checked})" />采购完再统一摆位（减少多余操作）</label>
-        </div>
-        <div class="context-note is-passive">深度思考开关、思考档位和摆位偏好已移至作战台「操作偏好」。局中调整后，下次规划摆位时生效。</div>
-      </div>
-    </details>
-
-    <details class="rail-fold" id="secVisionAi" open>
-      <summary>
-        <span>AI 识图模型</span>
-        <span class="fold-meta" id="vaiSummaryMeta"><span id="vaiMode">全量 OCR</span><span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <label class="repeat-row" for="chkVisionAiEnabled">
-          <span><i data-icon="scan"></i>AI 辅助识图</span>
-          <small>默认关闭</small>
-          <input type="checkbox" role="switch" id="chkVisionAiEnabled" aria-describedby="vaiHint" onchange="updateManualSetting({vision_ai_enabled: this.checked})" />
-        </label>
-        <p class="field-hint" id="vaiHint">关闭时使用全量 OCR 与详情核对。开启后，已安装的模型会辅助识别商店、棋盘、装备和数字。</p>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;font-size:12px">
-          <span id="vaiShopBadge" class="info-pill">商店卡面: 检测中</span>
-          <span id="vaiFieldBadge" class="info-pill">棋盘小人: 检测中</span>
-          <span id="vaiEquipBadge" class="info-pill">装备栏: 检测中</span>
-          <span id="vaiOcrBadge" class="info-pill">轻量 OCR: 检测中</span>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
-          <button type="button" id="btnInstallVisionAi" class="btn btn-xs btn-primary" onclick="installVisionAiPack('all')">一键下载/校验视觉模型</button>
-          <button type="button" id="btnInstallOcrV6" class="btn btn-xs" onclick="installVisionAiPack('ocr_ai')">升级 PP-OCRv6 轻量识字</button>
-          <span id="vaiInstallStatus" class="field-hint" role="status" aria-live="polite"></span>
-        </div>
-        <div class="context-note is-passive">商店卡面（994 KB）可复用本机已验证缓存；棋盘/装备模型按固定 ModelScope 提交做 SHA-256 核验；PP-OCRv6 升级前自动备份原 OCR 模型。</div>
-      </div>
-    </details>
-
-    <details class="rail-fold" open>
-      <summary>
-        <span>触控与缩放偏好</span>
-        <span class="fold-meta">快捷键 · 启动偏好<span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <div class="toggles">
-          <label><input type="checkbox" id="chkHotkeys" checked /> Win32 快捷键加速（D 刷店 / S 冻结 / A 调度中心 / C 就绪 / X 卖牌）</label>
-          <label class="remember"><input type="checkbox" id="chkResetMemoryOnStart" checked />启动前重置记忆</label>
-          <label class="remember" title="跳过正常两帧确认格的回合初重复点查，仅核对高危/异常格；人口不符自动升级全量"><input type="checkbox" id="chkBoardVerifyHighRisk" onchange="updateManualSetting({board_verify_mode: this.checked ? 'high_risk' : 'full'})" />仅高危格回核·提速</label>
-        </div>
-        <div class="field settings-scale-row">
-          <label for="selScale">游戏 UI 缩放</label>
-          <select id="selScale" class="sel-inline">
-            <option value="1.0">100%</option>
-            <option value="0.9">90%</option>
-          </select>
-        </div>
-      </div>
-    </details>
-
-    <details class="rail-fold" id="secSlimWorkbench">
-      <summary>
-        <span>轻量架构与磁盘瘦身</span>
-        <span class="fold-meta" id="slimSummaryMeta">零 Qt 轻外壳 · 硬链接去重<span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <div id="slimMetricsBox" class="context-note is-passive">点击「体检磁盘占用」查看 PySide6、重复模型副本与调试包体积。推荐使用根目录「启动桌面端控制台(轻量极速版).bat」（复用系统 Edge 独立窗，零 PySide6 内存开销）。</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
-          <button type="button" id="btnAnalyzeSlim" class="btn btn-xs" onclick="analyzeWorkbenchSlim()">体检磁盘占用</button>
-          <button type="button" id="btnDedupModels" class="btn btn-xs btn-primary" onclick="runModelHardlinkDedup()">硬链接去重模型</button>
-          <button type="button" id="btnRestoreModels" class="btn btn-xs" onclick="runModelLinkAction('restore')">还原独立副本</button>
-          <button type="button" id="btnCleanQtDebug" class="btn btn-xs" onclick="runCleanQtDebug()">清理 Qt 调试包</button>
-          <span id="slimActionStatus" class="field-hint" role="status" aria-live="polite"></span>
-        </div>
-      </div>
-    </details>
-
-    <details class="rail-fold">
-      <summary>
-        <span>许可与源码</span>
-        <span class="fold-meta">AGPLv3<span class="fold-caret" aria-hidden="true">▾</span></span>
-      </summary>
-      <div class="rail-fold-body">
-        <p class="muted-note">本工具免费，无需购买激活码。© 2026 Arknights Stronghold AI contributors</p>
-        <p class="muted-note">原创代码按 AGPLv3 提供，可依协议修改和再分发，不提供担保。完整条款与组件署名见根目录的 LICENSE 和 NOTICE.md。</p>
-        <p class="muted-note">Python 源码随程序提供，网页组件源码和构建步骤在 stronghold_maa/frontend。AlphaArk 原模型权重另受 CC BY-NC 4.0 限制。</p>
-      </div>
-    </details>
-
-    <div class="maintenance">
-      <button id="btnResetMemoryNow" class="btn btn-sm" onclick="resetMemoryNow()">重置记忆</button>
-      <button id="btnCleanCache" class="btn btn-sm" onclick="cleanCache()">清理缓存 <span id="cacheSizeTxt">0 MB</span></button>
-      <button class="btn btn-primary" onclick="this.closest('dialog').close()">完成</button>
-    </div>
-  </dialog>
-
-  <!-- ==================== 分页 2：预设阵容可视化摆阵 ==================== -->
-  <div id="panelPreset" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabPreset" hidden="until-found">
-    <div class="preset-wrap">
-      <div id="presetAssistNotice" class="assist-banner is-info" hidden></div>
-
-      <!-- 顶部预设方案管理条 -->
-      <div class="preset-bar">
-        <div class="preset-bar-group">
-          <div class="preset-field-w">
-            <select id="selPresetList" aria-label="切换已保存预设" onchange="onSelectPresetChange()">
-              <option value="">新建未保存预设…</option>
-            </select>
-          </div>
-          <div class="preset-field-w">
-            <input type="text" id="inpPresetName" maxlength="40" autocomplete="off" spellcheck="false" placeholder="输入预设名称（如：大炎六核）…" aria-label="预设阵容名称" />
-          </div>
-          <div class="preset-mode-w">
-            <select id="selPresetMode" aria-label="预设执行模式">
-              <option value="assist">智能辅助（优先买）</option>
-              <option value="strict">严格优先（主动搜）</option>
-            </select>
-          </div>
-          <button type="button" class="btn btn-sm" onclick="createNewPresetDraft()">新建</button>
-          <button type="button" class="btn btn-sm" onclick="duplicateCurrentPreset()">复制</button>
-          <button type="button" class="btn btn-sm btn-danger" id="btnDeletePreset" onclick="deleteCurrentPreset()">删除</button>
-        </div>
-        <div class="preset-bar-group">
-          <label id="lblPresetEnabled" class="preset-switch-pill">
-            <input type="checkbox" id="chkPresetEnabled" onchange="onTogglePresetEnabled(this.checked)" />
-            <span id="txtPresetEnabled">启用指导 AI</span>
-          </label>
-          <button type="button" id="btnSavePreset" class="btn btn-sm btn-sync" onclick="saveCurrentPreset(false)">保存预设</button>
-          <button type="button" id="btnSaveAndGo" class="btn btn-sm btn-primary" onclick="saveCurrentPreset(true)">保存并启用</button>
-        </div>
-      </div>
-
-      <!-- 上半区：部署地图 + 右侧阵容清单与实时盟约 -->
-      <div class="preset-stage">
-        <div class="preset-board-panel">
-          <div class="stage-head">
-            <div class="stage-head-left">
-              <b>部署地图</b>
-              <div class="preset-map-w">
-                <select id="selPresetMap" aria-label="预览底图" onchange="onPresetMapChange()">
-                  <option value="m01">m01 · 沙漠（中央木箱）</option>
-                </select>
-              </div>
-            </div>
-            <div class="stage-head-right">
-              <button type="button" class="btn btn-xs" onclick="importLiveBoardToPreset()">从当前实机导入</button>
-              <button type="button" class="btn btn-xs" id="btnAutoFixPreset" onclick="autoFixIllegalPresetCells()" style="display:none">修正非法格</button>
-              <button type="button" class="btn btn-xs btn-ghost" onclick="clearPresetBoard()">清空棋盘</button>
-            </div>
-          </div>
-
-          <div id="presetBrushBanner" class="brush-banner">
-            <span>从下方分类库<strong>点击干员</strong>再点网格放置，或直接<strong>拖拽干员</strong>到格位；已摆干员可拖拽互换、右键移除。</span>
-            <button type="button" id="btnCancelBrush" class="btn btn-xs" style="display:none" onclick="setPresetBrush(null)">取消选中</button>
-          </div>
-
-          <div class="preset-field-wrap" id="presetFieldWrap">
-            <svg id="presetRouteSvg" class="preset-route-svg" viewBox="0 0 900 400" preserveAspectRatio="none" aria-hidden="true"></svg>
-            <div id="presetLeftGates" class="gate-col" aria-label="蓝门防线"></div>
-            <div id="presetBoardGrid" class="preset-board-grid" aria-label="7乘4 预设摆阵网格"></div>
-            <div id="presetRightGates" class="gate-col" aria-label="红门出怪口"></div>
-          </div>
-
-          <div id="presetTileInspector" class="tile-inspector">
-            <span class="muted-note">点击网格中已放置的干员可调整朝向（快捷键 <kbd>R</kbd> 旋转 / <kbd>Delete</kbd> 移除）、追精锐与买牌优先级。</span>
-          </div>
-
-          <div class="toggles inline preset-toggles-bar">
-            <label><input type="checkbox" id="chkPresetLockPos" checked /> 按指定坐标与朝向落位</label>
-            <label><input type="checkbox" id="chkPresetBuyExtra" checked /> 差 1 张合成时自动买胚子升精锐</label>
-            <label><input type="checkbox" id="chkPresetAutoSell" /> 缺钱/满整备时自动卖最弱非预设卡腾位</label>
-          </div>
-        </div>
-
-        <aside class="preset-side" aria-label="预设羁绊与已选清单">
-          <div id="presetWarningsBox" class="warn-box" role="alert"></div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>实时盟约模拟</span>
-              <span id="presetSynergySummary" class="card-title-sub tnum">0 个激活</span>
-            </div>
-            <div id="presetSynergyBox" class="syn-grid">
-              <span class="muted-note">在左侧摆入干员后自动计算 1 档 / 2 档羁绊激活</span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>已摆棋盘干员</span>
-              <span id="presetPlacedCount" class="card-title-sub tnum">0 / 12</span>
-            </div>
-            <div id="presetPlacedList" class="placed-list">
-              <span class="muted-note">暂未摆入干员</span>
-            </div>
-          </div>
-
-          <div class="card reserve-card" id="presetReserveCard"
-               ondragover="onReserveZoneDragOver(event,this)"
-               ondragleave="onReserveZoneDragLeave(event,this)"
-               ondrop="onReserveZoneDrop(event,this)">
-            <div class="card-title">
-              <span>候补干员</span>
-              <span class="panel-head-actions">
-                <span id="presetReserveCount" class="card-title-sub tnum">0 / 16</span>
-                <button type="button" id="btnClearReserve" class="btn btn-xs btn-ghost" style="display:none" onclick="clearPresetReserve()" title="清空右侧候补池">清空</button>
-              </span>
-            </div>
-            <label for="quickOperator" class="quick-add">快速选人</label>
-            <input type="search" id="quickOperator" placeholder="输入干员名或阵营，直接加入候补" autocomplete="off" />
-            <div id="quickMatches"></div>
-            <div class="reserve-hint">将候补拖到棋盘上，或点选后放置。AI 也会购买候补干员。</div>
-            <div id="presetReserveList" class="reserve-tray">
-              <div class="reserve-empty">点击下方干员卡片即可快速收入候补池，无需上下反复翻页拖放</div>
-            </div>
-          </div>
-        </aside>
-      </div>
-
-      <!-- 下半区：多维分类干员选择库 -->
-      <section class="op-lib-card" id="presetOpLibrary" aria-label="分类干员选择库">
-        <div class="op-lib-top">
-          <div class="op-lib-title-row">
-            <b>干员选择库</b>
-            <div class="seg-switch" id="presetGroupTabs" role="group" aria-label="干员分类维度">
-              <button type="button" class="seg-btn active" data-dim="core" onclick="setOpGroupDim('core')">按核心阵营</button>
-              <button type="button" class="seg-btn" data-dim="profession" onclick="setOpGroupDim('profession')">按职业</button>
-              <button type="button" class="seg-btn" data-dim="tier" onclick="setOpGroupDim('tier')">按费用阶数</button>
-              <button type="button" class="seg-btn" data-dim="extra" onclick="setOpGroupDim('extra')">按次要盟约</button>
-            </div>
-            <span id="presetOpMatchCount" class="stage-hint tnum">加载中…</span>
-          </div>
-          <div class="op-lib-tools">
-            <div class="seg-switch" id="presetPickModeSwitch" role="group" aria-label="点击干员卡片动作">
-              <button type="button" class="seg-btn active" data-pick="reserve" onclick="setOpClickMode('reserve')" title="点卡直接收入右侧候补池，选完一批后回到棋盘拖放">点卡入候补</button>
-              <button type="button" class="seg-btn" data-pick="brush" onclick="setOpClickMode('brush')" title="点卡仅选为单次摆阵画笔">仅选画笔</button>
-            </div>
-            <div class="op-search-box">
-              <input type="search" id="inpPresetSearch" autocomplete="off" spellcheck="false" placeholder="搜索干员名、职业或盟约…" aria-label="搜索干员" oninput="onPresetSearchInput()" />
-            </div>
-          </div>
-        </div>
-
-        <div id="presetSubCatBar" class="op-subbar" role="group" aria-label="当前维度子分类"></div>
-
-        <div class="op-filter-row">
-          <div class="mini-pill-group" id="presetRoleFilter" aria-label="按定位筛选">
-            <span>定位：</span>
-            <button type="button" class="mini-pill active" data-role="all" onclick="setOpRoleFilter('all')">全部</button>
-            <button type="button" class="mini-pill" data-role="melee" onclick="setOpRoleFilter('melee')">近战地面</button>
-            <button type="button" class="mini-pill" data-role="ranged" onclick="setOpRoleFilter('ranged')">远程高台</button>
-            <button type="button" class="mini-pill" data-role="healer" onclick="setOpRoleFilter('healer')">医疗</button>
-          </div>
-          <div class="mini-pill-group" id="presetTierFilter" aria-label="按阶数筛选">
-            <span>阶数：</span>
-            <button type="button" class="mini-pill active" data-tier="all" onclick="setOpTierFilter('all')">全阶</button>
-            <button type="button" class="mini-pill tnum" data-tier="1" onclick="setOpTierFilter('1')">1</button>
-            <button type="button" class="mini-pill tnum" data-tier="2" onclick="setOpTierFilter('2')">2</button>
-            <button type="button" class="mini-pill tnum" data-tier="3" onclick="setOpTierFilter('3')">3</button>
-            <button type="button" class="mini-pill tnum" data-tier="4" onclick="setOpTierFilter('4')">4</button>
-            <button type="button" class="mini-pill tnum" data-tier="5" onclick="setOpTierFilter('5')">5</button>
-            <button type="button" class="mini-pill tnum" data-tier="6" onclick="setOpTierFilter('6')">6</button>
-          </div>
-          <div class="mini-pill-group" id="presetPoolFilter" aria-label="按卡池筛选">
-            <span>卡池：</span>
-            <button type="button" class="mini-pill active" data-pool="all" onclick="setOpPoolFilter('all')">全部</button>
-            <button type="button" class="mini-pill" data-pool="std" onclick="setOpPoolFilter('std')">仅常规池</button>
-            <button type="button" class="mini-pill" data-pool="diy" onclick="setOpPoolFilter('diy')">仅5阶自选</button>
-          </div>
-        </div>
-
-        <div id="presetOpGroups" class="op-groups-wrap">
-          <div class="coop-empty">正在读取干员目录…</div>
-        </div>
-      </section>
-    </div>
-  </div>
-
-  <button type="button" id="presetFloatTopBtn" class="preset-float-top" onclick="scrollBackToPresetBoard()" aria-label="回到棋盘拖放候补干员">
-    <span>↑ 回到棋盘拖放</span>
-    <span id="presetFloatCount" class="zone-cnt tnum">0</span>
-  </button>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <!-- ==================== 分页 2：摆位复盘 ==================== -->
+  <div id="panelLayoutReview" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabLayoutReview" hidden="until-found">
+    <section class="lr-shell" aria-label="AI 摆位思路翻译与复盘">
+      <div class="lr-toolbar card">
+        <div class="lr-toolbar-left">
+          <div class="lr-ctrl-group">
+            <label class="lr-ctrl-label" for="lrMatchSelect">对局</label>
+            <select id="lrMatchSelect" class="lr-select" data-native-select aria-label="选择复盘对局">
+              <option value="">暂无对局记录</option>
+            </select>
+          </div>
+          <div class="lr-ctrl-group">
+            <label class="lr-ctrl-label" for="lrCompareSelect">对比</label>
+            <select id="lrCompareSelect" class="lr-select" data-native-select aria-label="选择对比阵型" disabled>
+              <option value="before">原阵 vs AI 最终阵</option>
+            </select>
+          </div>
+        </div>
+        <div class="lr-toolbar-right">
+          <label class="lr-follow-toggle" for="lrFollowLatest" title="停留在摆位复盘页时每 4 秒自动拉取最新记录">
+            <input type="checkbox" id="lrFollowLatest" checked />
+            <span>跟随最新</span>
+          </label>
+          <button type="button" id="lrBtnRefresh" class="btn btn-xs"><i data-icon="refresh"></i>刷新</button>
+          <button type="button" id="lrBtnClear" class="btn btn-xs btn-danger">清空</button>
+        </div>
+      </div>
+
+      <div class="lr-round-strip card">
+        <div class="lr-round-strip-head">
+          <span class="lr-strip-label">已记录回合</span>
+          <span id="lrRoundMeta" class="lr-round-meta tnum"></span>
+        </div>
+        <div id="lrRoundPills" class="lr-round-pills" role="group" aria-label="回合切换"></div>
+      </div>
+
+      <div id="lrEmptyState" class="lr-empty-state card">
+        <div class="lr-empty-icon" aria-hidden="true"><i data-icon="eye"></i></div>
+        <h2>暂无摆位复盘记录</h2>
+        <p>启动任意一局 <strong>自动托管（auto）</strong>、<strong>单回合辅助（single）</strong> 或 <strong>演练预览（dry）</strong> 后，AI 每次完成摆位都会自动在此记录双 7×4 棋盘对比与逐干员事实翻译理由。</p>
+        <p class="lr-empty-note">说明：第一版仅采集走主摆位规划管线的托管/单回合/演练模式，暂不含「手操监听（advisor）」高频旁路轮询记录。</p>
+      </div>
+
+      <div id="lrContent" class="lr-content" hidden>
+        <section class="lr-summary-card card" aria-label="整回合摆位总评">
+          <div id="lrHeadline" class="lr-headline"></div>
+          <div id="lrMetricsBar" class="lr-metrics-bar"></div>
+        </section>
+
+        <div class="lr-workspace">
+          <section class="lr-boards-section card" aria-label="双 7 乘 4 棋盘并排对比">
+            <div class="lr-legend-bar" aria-label="棋盘图例">
+              <span class="lr-legend-item"><i class="lr-swatch is-high"></i>高台</span>
+              <span class="lr-legend-item"><i class="lr-swatch is-route"></i>怪路</span>
+              <span class="lr-legend-item"><i class="lr-swatch is-sealed"></i>封锁地</span>
+              <span class="lr-legend-item"><i class="lr-swatch is-attack"></i>攻击范围</span>
+              <span class="lr-legend-item"><i class="lr-swatch is-attack-route"></i>攻距压怪路</span>
+              <span class="lr-legend-item"><i class="lr-swatch is-ghost"></i>选中原位</span>
+              <span class="lr-legend-tip">点击棋盘干员或右侧卡片，双向高亮原位、移动箭头与攻距覆盖</span>
+            </div>
+            <div class="lr-boards-grid">
+              <div class="lr-board-col">
+                <div id="lrBeforeTitle" class="lr-board-head">原阵（摆位前）</div>
+                <div id="lrBoardBefore" class="lr-board-host" aria-label="对照组 7 乘 4 棋盘"></div>
+              </div>
+              <div class="lr-board-col">
+                <div id="lrAfterTitle" class="lr-board-head">AI 最终阵</div>
+                <div id="lrBoardAfter" class="lr-board-host" aria-label="AI 最终阵 7 乘 4 棋盘"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="lr-cards-section card" aria-label="逐干员摆位思路翻译">
+            <div class="lr-cards-head">
+              <h2>逐干员思路翻译</h2>
+              <span id="lrOpCardsMeta" class="lr-cards-meta tnum"></span>
+            </div>
+            <div id="lrOpCards" class="lr-op-cards"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ==================== 分页 3：榜单 ==================== -->
+  <div id="panelLeaderboard" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabLeaderboard" hidden="until-found">
+    <section class="leaderboard-shell" aria-label="模型模拟排行榜">
+      <div class="leaderboard-bar">
+        <div class="leaderboard-bar-title">
+          <i data-icon="medal"></i>
+          <strong>单人模拟排行榜</strong>
+          <small>同口径离线核验数据 · 展开模型行可查看逐局与新种子复测</small>
+        </div>
+        <div class="leaderboard-bar-actions">
+          <button type="button" class="btn btn-xs" onclick="reloadLeaderboardFrame()"><i data-icon="refresh"></i>刷新榜单</button>
+          <a class="btn btn-xs" href="/leaderboard" target="_blank" rel="noopener noreferrer">独立窗口打开</a>
+        </div>
+      </div>
+      <iframe id="leaderboardFrame" class="leaderboard-frame" title="卫戍协议单人模拟排行榜" data-src="/leaderboard?theme=dark" loading="lazy"></iframe>
+    </section>
+  </div>
+
+  <!-- ==================== 分页 4：校准 ==================== -->
   <div id="panelCalibration" class="tab-panel-shell" role="tabpanel" aria-labelledby="btnRoiEditor" hidden="until-found">
     <dialog id="roiEditorDialog" aria-labelledby="roiEditorTitle" closedby="closerequest">
       <aside class="roi-dlg-side">
@@ -1338,7 +1378,6 @@
               <option value="custom">自定义有效视口 / 手动框选</option>
             </select>
           </div>
-
           <div>
             <div class="roi-sec-label"><span>参考镜头视角（预览用）</span></div>
             <div class="roi-cam-row">
@@ -1346,7 +1385,6 @@
               <button type="button" id="btnRoiCamCol" class="btn btn-xs" onclick="onRoiCamModeChange(false)">战斗收起态</button>
             </div>
           </div>
-
           <div>
             <div class="roi-sec-label">
               <span>识别区域</span>
@@ -1354,7 +1392,6 @@
             </div>
             <div id="roiNodeList" class="roi-node-list"></div>
           </div>
-
           <div class="roi-coord-card">
             <div class="roi-sec-label">
               <span id="roiActiveNodeName">当前框相对坐标</span>
@@ -1373,7 +1410,6 @@
               <label class="roi-coord-field"><span>H%</span><input id="roiInH" type="number" step="0.1" min="1.5" max="100" onchange="onRoiCoordInputChange()" /></label>
             </div>
           </div>
-
           <div class="roi-help-box">
             <div>拖动框内部平移，拖动边缘手柄缩放。</div>
             <div>选中画面后，方向键微调 1 像素，Shift 加速，Alt 调宽高。</div>
@@ -1391,7 +1427,6 @@
           </div>
         </div>
       </aside>
-
       <section class="roi-dlg-main">
         <div class="roi-stage-bar">
           <span id="roiFrameInfo" class="tnum">参考帧：1280×720（16:9）</span>
@@ -1427,23 +1462,7 @@
     </dialog>
   </div>
 
-  <div id="panelLeaderboard" class="tab-panel-shell" role="tabpanel" aria-labelledby="tabLeaderboard" hidden="until-found">
-    <section class="leaderboard-shell" aria-label="模型模拟排行榜">
-      <div class="leaderboard-bar">
-        <div class="leaderboard-bar-title">
-          <i data-icon="medal"></i>
-          <strong>单人模拟排行榜</strong>
-          <small>工作台可用 / 历史全榜 · 安装或更新模型后请刷新榜单</small>
-        </div>
-        <div class="leaderboard-bar-actions">
-          <button type="button" class="btn btn-xs" onclick="reloadLeaderboardFrame()"><i data-icon="refresh"></i>刷新榜单</button>
-          <a class="btn btn-xs" href="/leaderboard" target="_blank" rel="noopener noreferrer">独立窗口打开</a>
-        </div>
-      </div>
-      <iframe id="leaderboardFrame" class="leaderboard-frame" title="卫戍协议单人模拟排行榜" data-src="/leaderboard?theme=dark" loading="lazy"></iframe>
-    </section>
-  </div>
-
+  <!-- 辅助专用子弹窗 -->
   <dialog class="config-modal" id="emoteDialog" aria-labelledby="emoteTitle" aria-describedby="emoteHint">
     <div class="config-heading">
       <h2 id="emoteTitle">自动表情</h2>
@@ -1452,7 +1471,7 @@
     <form id="emoteForm" class="config-content">
       <p id="emoteHint">仅在联机自动托管时发送。编号对应「交流」当前页的六个位置。</p>
       <div id="emoteChoices"></div>
-      <p class="field-hint">首回合开场发一次。每轮守住算胜利，漏怪算失利。旁观或结果不明时跳过。</p>
+      <p class="field-hint">首回合开场发一次；每轮守住算胜利、漏怪算失利；队友掉血、队友没掉血、自己漏怪但联防队友成功兜住未掉血需联机抓包实时感知触发。旁观或结果不明时跳过。</p>
       <div class="feedback" id="emoteError" role="alert" hidden></div>
       <div class="emote-actions">
         <button type="button" class="btn" id="clearEmotes">全部关闭</button>
@@ -1460,6 +1479,7 @@
       </div>
     </form>
   </dialog>
+
   <dialog class="config-modal" id="priorityDialog" aria-labelledby="priorityTitle">
     <div class="config-heading"><h2 id="priorityTitle">备选模型顺位</h2>
       <button type="button" class="btn" onclick="byId('priorityDialog').close()">取消</button>
@@ -1478,6 +1498,7 @@
       </div>
     </div>
   </dialog>
+
   <dialog class="config-modal" id="externalDialog" aria-labelledby="extTitle">
     <div class="config-heading"><h2 id="extTitle">外部大模型接入</h2>
       <button type="button" class="btn" aria-label="关闭连接设置" onclick="byId('externalDialog').close()">关闭</button>
@@ -1536,7 +1557,8 @@
       <p id="extMessage" role="status" aria-live="polite"></p>
     </div>
   </dialog>
-  <dialog id="weightsDialog" class="config-modal" aria-labelledby="weightsTitle">
+
+  <dialog class="config-modal" id="weightsDialog" aria-labelledby="weightsTitle">
     <div class="config-heading"><h2 id="weightsTitle">权重管理</h2><button type="button" class="btn" aria-label="关闭权重管理" onclick="byId('weightsDialog').close()">关闭</button></div>
     <div class="config-content">
       <p id="weightBaseName"></p>
@@ -1554,30 +1576,7 @@
       </section>
     </div>
   </dialog>
-  <dialog id="bondDialog" class="config-modal bond-picker" aria-labelledby="bondTitle">
-    <div class="config-heading">
-      <h2 id="bondTitle">盟约偏好</h2>
-      <span id="bondSelectionCount" role="status"></span>
-      <button type="button" class="btn" id="cancelBondPrefs">取消</button>
-    </div>
-    <form class="config-content" id="bondForm">
-      <div class="bond-filter">
-        <input id="bondQuery" type="search" placeholder="搜索盟约，可多选" aria-label="搜索盟约" autocomplete="off" />
-        <button type="button" class="btn" id="clearBondPrefs">清空选择</button>
-      </div>
-      <div id="prefBonds" role="group" aria-label="选择偏好盟约"></div>
-      <p id="noMatchingBonds" class="field-hint" hidden>没有匹配的盟约</p>
-      <div class="settings-pair">
-        <label>策略<select data-native-select id="prefSafety" aria-describedby="prefSafetyHint"><option value="safe">保守</option><option value="balanced">均衡</option><option value="greedy">进取</option></select></label>
-        <label>保命血线<input id="prefFloor" type="number" min="1" max="30" required aria-describedby="prefSafetyHint" /></label>
-        <label>摆位候选上限<input id="prefCandidates" type="number" min="1" max="16" required aria-describedby="prefCandidateHint" /></label>
-      </div>
-      <p id="prefSafetyHint" class="field-hint">留空由模型决定。禁用的盟约会跳过。达到保命血线或更低时暂停偏好。高于血线但不超过 14 时，经济转为保守，普通波摆位沿用所选策略。首领波摆位停用偏好。</p>
-      <p id="prefCandidateHint" class="field-hint">候选数含贪心方案，重复摆位会合并。</p>
-      <div class="feedback" id="bondError" role="alert" hidden></div>
-      <button type="submit" class="btn btn-primary" id="saveBondPrefs">保存并应用</button>
-    </form>
-  </dialog>
+
   <script src="/ui/state.js"></script>
   <script src="/ui/selects.js"></script>
   <script src="/ui/models.js"></script>
@@ -1586,8 +1585,6 @@
   <script src="/ui/model_library.js"></script>
   <script src="/ui/program_updates.js"></script>
   <script src="/ui/board.js"></script>
-  <script src="/ui/presets.js"></script>
-  <script src="/ui/editor.js"></script>
   <script src="/ui/roi_guides.js"></script>
   <script src="/ui/calibration.js"></script>
   <script src="/ui/advisor.js"></script>
@@ -1595,6 +1592,7 @@
   <script src="/ui/ready-review.js"></script>
   <script src="/ui/coop-emotes.js"></script>
   <script src="/ui/gpu.js"></script>
-<script src="/ui/console.js"></script>
+  <script src="/ui/layout-review.js"></script>
+  <script src="/ui/console.js"></script>
 </body>
 </html>

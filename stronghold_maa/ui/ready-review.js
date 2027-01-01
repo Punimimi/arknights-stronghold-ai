@@ -121,8 +121,7 @@
   slider.addEventListener("change", () => { editing = false; save(); });
   slider.addEventListener("blur", () => { editing = false; });
   el("rrShortcut").addEventListener("click", () => {
-    openSettingsPanel("readyReviewPanel");
-    el("readyReviewPanel").scrollIntoView({block: "start"});
+    openStrategyDrawer("engine", "readyReviewPanel");
   });
   const percent = value => Number.isFinite(value) ? (100 * value).toFixed(2) + "%" : "—";
   const labelFor = row => row.label || names[row.kind] || row.kind || "未知动作";

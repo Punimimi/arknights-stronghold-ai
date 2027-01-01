@@ -27,7 +27,7 @@ import signal
 import struct
 import threading
 import time
-from functools import wraps
+from functools import partial, wraps
 import sys
 from pathlib import Path
 from typing import Any
@@ -37,12 +37,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from agent import generic_adb, ldplayer9
-from agent.device_discovery import (
-    discover_targets as _discover_targets,
-    pc_window_denies_input as _pc_window_denies_input,
-    pc_window_minimized as _pc_window_minimized,
-)
-from agent.device_target import connection_result
+from agent.device_discovery import discover_targets as _discover_targets
+from agent.device_target import _window_handle, connection_result
 from agent.live_restart import EXIT_CODE_AUTO_RESTART, TurnMonitor, enabled as restart_enabled
 from agent.runtime import LockBusy, debug_dir, file_lock
 from agent.main import (
@@ -74,9 +70,7 @@ def _single_instance(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
         lock = file_lock(debug_dir(_ROOT) / "run_live.lock", timeout=0)
-        from agent.portable_assets import MARKER
-        library = _ROOT / "model_library"
-        if (library / "activation").exists() or (library / MARKER).exists():
+        if (_ROOT / "model_library" / "activation").exists():
             from agent.model_store import ModelStore
             try:
                 ModelStore(_ROOT).recover_before_start()
@@ -292,6 +286,23 @@ def _win32_methods_for_input(win32_input: str):
     return Shot.FramePool, Input.Seize, Input.Seize
 
 
+def _pc_window_minimized(hwnd: int) -> bool:
+    """只读判断目标 Win32 窗口当前是否处于最小化状态。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        is_iconic = user32.IsIconic
+        is_iconic.argtypes = (wintypes.HWND,)
+        is_iconic.restype = wintypes.BOOL
+        return bool(is_iconic(int(hwnd)))
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _check_win32_frame_valid(ctrl: Any, win32_input: str, hwnd: int = 0) -> tuple[bool, str]:
     """启动前校验 Win32 窗口未最小化，且后台触控首帧非黑屏，避免窗口最小化或硬件渲染拒绝导致盲点。"""
     if hwnd and _pc_window_minimized(hwnd):
@@ -352,6 +363,34 @@ def _build_controller(target_kind: str, target_obj: Any, *, win32_input: str = "
         mouse_method=mouse_method,
         keyboard_method=keyboard_method,
     )
+
+
+def _pc_window_denies_input(hwnd: int) -> bool:
+    """只做只读窗口查询。明确拒绝访问才拦截，超时或未知结果交给原连接流程。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        send = user32.SendMessageTimeoutW
+        send.argtypes = (
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+        )
+        send.restype = wintypes.LPARAM
+        result = ctypes.c_size_t()
+        # WM_NULL 会被提权窗口接受，不能用它判断能否交互。这里不移动鼠标、不按键。
+        for query in (0x0129, 0x0084):  # WM_QUERYUISTATE / WM_NCHITTEST
+            ctypes.set_last_error(0)
+            if send(hwnd, query, 0, 0, 0x0002, 200, ctypes.byref(result)):
+                return False
+            if ctypes.get_last_error() != 5:  # ERROR_ACCESS_DENIED
+                return False
+        return True
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def _pc_input_blocked(mode: str, kind: str, windows) -> bool:
@@ -754,15 +793,14 @@ def _auto_flow_override(
                 "custom_action_param": {"step": "search_coop", "play_mode": PLAY_MODE_COOP,
                                         "auto_next": auto_next},
             }
+        # 两种模式都可能直接到队伍页，右侧还有「继续搜寻」或「回到同盟」时主页按钮左移。
+        for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
+            nodes.setdefault(name, {}).update({
+                "roi": [735, 576, 545, 144],
+                "custom_action_param": {"step": "settlement", "play_mode": PLAY_MODE_COOP,
+                                        "team_report": True, "auto_next": auto_next, "label": "返回主页"},
+            })
         if auto_next:
-            # 联机分两页。本人结果只在「下一步」出现前可读，返回主页页展示全队。
-            # 通关后右下角还有「继续搜寻」，此时「返回主页」左移到 x≈915@1280。
-            for name in ("Stronghold_FlowReturnHome", "Stronghold_FlowReturnHomeOcr"):
-                nodes[name] = {
-                    "roi": [735, 576, 545, 144],
-                    "custom_action_param": {"step": "settlement", "play_mode": PLAY_MODE_COOP,
-                                            "team_report": True, "auto_next": True, "label": "返回主页"},
-                }
             nodes["Stronghold_SettlementReport"] = {
                 "enabled": True, "next": ["Stronghold_AutoPlay"], "post_delay": 1500,
                 "custom_action_param": {"step": "settlement", "play_mode": PLAY_MODE_COOP,
@@ -789,22 +827,76 @@ def _restart_reason(core) -> str:
     return ""
 
 
-def _wait_task_interruptibly(job: Any, core=None) -> str | None:
+def _window_pid(hwnd: int) -> int | None:
+    """0 表示窗口已销毁，查询失败或平台不支持时返回 None。"""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.windll.user32
+        exists = user32.IsWindow
+        exists.argtypes = (wintypes.HWND,)
+        exists.restype = wintypes.BOOL
+        if not exists(hwnd):
+            return 0
+        owner = user32.GetWindowThreadProcessId
+        owner.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        owner.restype = wintypes.DWORD
+        pid = wintypes.DWORD()
+        if owner(hwnd, ctypes.byref(pid)) and pid.value:
+            return pid.value
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError, ctypes.ArgumentError):
+        pass
+    return None
+
+
+class _WindowLost(RuntimeError):
+    """原窗口失效，不能自动切换到其他窗口或设备。"""
+
+
+def _job_done(job):
+    done = getattr(job, "done", None)
+    return done() if callable(done) else done
+
+
+def _check_window(hwnd: int, bound_pid: int | None, tasker, core, job=None) -> None:
+    current = _window_pid(hwnd)
+    if current == 0:
+        reason = "已关闭"
+    elif bound_pid and current and bound_pid != current:
+        reason = "所属进程已更换"
+    else:
+        return
+    # 查询期间可能已结算或收到停止请求，保留原任务结果。
+    if (getattr(core, "loop_stop_requested", False) or tasker.stopping
+            or (job is not None and _job_done(job))):
+        return
+    print(f"[安全停止] 原游戏窗口{reason}，请重新打开游戏后再启动助手。", flush=True)
+    if job is not None:
+        tasker.post_stop()
+    raise _WindowLost
+
+
+def _wait_task_interruptibly(job: Any, core=None, *, check_window=None) -> str | None:
     """定期回到 Python 主线程处理 Ctrl+C，旧版任务句柄仅支持 wait。"""
     if getattr(job, "job_id", None) == 0:
         return  # 无效任务的 done 不会变为真，交给调用方检查 succeeded。
+    next_check = 0.0
     while True:
         reason = _restart_reason(core)
         if reason:
             return reason
-        done = getattr(job, "done", None)
-        if callable(done):
-            done = done()
+        done = _job_done(job)
         if not isinstance(done, bool):
             job.wait()
             return
         if done:
             return
+        if check_window is not None and time.monotonic() >= next_check:
+            check_window(job)
+            next_check = time.monotonic() + .25
         time.sleep(.05)
 
 
@@ -840,9 +932,11 @@ def run_task(
     route_fallback_model: str = "",
     on_tasker_created: Any = None,
 ) -> int:
+    from agent.model_registry import normalize_model_id
     from agent.model_router import AUTO_ROUTE_ID, SOLO20_MODEL_ID, resolve_opening
 
     global _CLEANUP_EXIT_REGISTERED
+    model_path = normalize_model_id(model_path) or "models/best.onnx"
     eff_win32_input = normalize_win32_input(win32_input)
     eff_fallbacks = list(parse_strategy_fallbacks(strategy_fallbacks))
     eff_target_bond, strategy_id = resolve_opening(
@@ -1036,6 +1130,13 @@ def run_task(
     if _pc_input_blocked(mode, target_kind, windows):
         return 3
 
+    # 记录连接实际使用的窗口，避免资源加载期间句柄被其他进程复用。
+    hwnd = _window_handle(windows[0]) if target_kind == "win32" and windows else None
+    bound_pid = _window_pid(hwnd) if hwnd else None
+    if bound_pid == 0:
+        print("[安全停止] 原游戏窗口已关闭，请重新打开游戏后再启动助手。", flush=True)
+        return 6
+
     eff_prefer_hotkeys = bool(prefer_hotkeys and target_kind == "win32" and eff_win32_input == "seize")
     if target_kind == "win32" and eff_win32_input != "seize" and prefer_hotkeys:
         print(f"[Win32 后台触控] 当前模式（{eff_win32_input}）不发送键盘快捷键，已自动切换为纯坐标点击与拖拽。", flush=True)
@@ -1045,6 +1146,8 @@ def run_task(
     if not tasker.bind(res, ctrl) or not tasker.inited:
         print("❌ MaaFramework Tasker 初始化失败，请检查 resource/base/model/ocr 模型文件是否完整。")
         return 4
+
+    check_window = partial(_check_window, hwnd, bound_pid, tasker, core) if hwnd else None
 
     common_param = {
         "brain": brain_mode,
@@ -1083,8 +1186,12 @@ def run_task(
                 core.configure_info_source(common_param)
             while True:
                 job = tasker.post_task(entry, override)
-                _wait_task_interruptibly(job)
+                _wait_task_interruptibly(job, check_window=check_window)
                 time.sleep(1.0)
+                if check_window is not None:
+                    check_window()  # 两次只读识别之间窗口也可能已关闭。
+        except _WindowLost:
+            return 6
         except KeyboardInterrupt:
             print("\n🛑 收到手动停止信号，已退出只读手操顾问。", flush=True)
             tasker.post_stop().wait()
@@ -1186,7 +1293,9 @@ def run_task(
         if use_node:
             core.configure_info_source(common_param)
         job = tasker.post_task(entry, override)
-        restart = _wait_task_interruptibly(job, core if mode in ("auto", "single") else None)
+        restart = _wait_task_interruptibly(
+            job, core if mode in ("auto", "single") else None, check_window=check_window,
+        )
         if restart:
             print(f"[自动重启] {restart}，结束当前实机进程（75）", flush=True)
             tasker.post_stop()
@@ -1196,11 +1305,15 @@ def run_task(
             return 6
         print("\n✅ 任务执行结束！")
         return 0
+    except _WindowLost:
+        return 6
     except KeyboardInterrupt:
         print("\n🛑 收到手动停止信号，正在安全终止任务...")
         tasker.post_stop().wait()
         return 0
     finally:
+        from agent.rust_sim_search import close_all
+        close_all()
         if getattr(core, "_mcp_bridge", None) is not None:
             core._mcp_bridge.close()
             core._mcp_bridge = None
@@ -1389,6 +1502,8 @@ def _run_packet_fast_task(
         print("\n🛑 收到手动停止信号，正在安全关闭抓包通道...", flush=True)
         return 0
     finally:
+        from agent.rust_sim_search import close_all
+        close_all()
         if getattr(core, "_mcp_bridge", None) is not None:
             core._mcp_bridge.close()
             core._mcp_bridge = None

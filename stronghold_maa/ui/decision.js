@@ -5,19 +5,24 @@ let restoredWeights = null;
 let weightDialogModel = "";
 let activePrefModel = "";
 
-function toggleLogs(open = byId("consoleApp").hidden) {
+function toggleLogs(open) {
   closeAllCustomSelects();
-  byId("consoleApp").hidden = !open;
-  byId("decisionSettings").hidden = open;
-  byId("btnLogs").setAttribute("aria-expanded", String(open));
-  byId("logToggleLabel").textContent = open ? "返回设置" : "展开日志";
-  window.dispatchEvent(new Event("resize"));
+  const strip = byId("decisionSettings");
+  const wantFocus = typeof open === "boolean"
+    ? open
+    : !(activeDockTab === "logs" && strip?.classList.contains("is-collapsed"));
+  if (wantFocus) {
+    switchDockTab("logs", false);
+    toggleOpeningBar(true);
+  } else {
+    toggleOpeningBar(false);
+  }
 }
 document.addEventListener("keydown", event => {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
   if (document.querySelector("dialog[open]") || !byId("panelMain").clientHeight) return;
   if (event.target?.matches("input, textarea, select") || event.target.isContentEditable) return;
-  if (byId("consoleApp").hidden) toggleLogs(true);
+  if (activeDockTab !== "logs") switchDockTab("logs", false);
 }, true);
 
 function bindWeightIndex(data) {
@@ -64,8 +69,9 @@ function syncWeights() {
   restoredWeights = null;
   weightModel = selected;
   const econ = [["original", info.economy_label || "模型原配"]];
+  const fixedR4gain = selected === "alphaark_r4gain";
   for (const entry of weightIndex.economy) {
-    if (entry.base === (info.weight_base || selected) || entry.base === "*") econ.push([entry.id, entry.name]);
+    if (entry.base === (info.weight_base || selected) || (entry.base === "*" && !fixedR4gain)) econ.push([entry.id, entry.name]);
   }
   const preferred = autoPlacement(selected);
   const recommended = preferred?.format === "GenRS5" ? "AlphaArk 0.4.0" :
@@ -76,7 +82,7 @@ function syncWeights() {
     : recommended ? "自动 · " + recommended : "自动 · 模型原配";
   const place = [["auto", automaticLabel]];
   if (!siracusa) place.push(["original", "跟随经济模型"]);
-  for (const entry of weightIndex.placement) {
+  for (const entry of fixedR4gain ? [] : weightIndex.placement) {
     if (placementAvailable(entry, selected) && (entry.id !== selected || currentPlace === selected)) {
       place.push([entry.id, entry.name.replace(/（单人\/联机通用）/g, "")]);
     }
@@ -186,10 +192,98 @@ async function submitWeight() {
   }
 }
 const bondTrigger = byId("btnBondPrefs");
-const bondPicker = byId("bondDialog");
+const bondPicker = byId("strategyDrawer");
 const bondForm = byId("bondForm");
 let bondRead = null;
 let bondSaving = false;
+let liveUabqBossCatalog = [];
+let liveUabqPrefsCache = {};
+
+function formatGreedLevelLabel(raw) {
+  const v = Number.isFinite(Number(raw)) ? Math.max(0, Math.min(1, Number(raw))) : 0;
+  const tag = v <= 0.15 ? "竞技稳血" : (v < 0.75 ? "贪发育" : "极限叠层");
+  return `${v.toFixed(2)} · ${tag}`;
+}
+
+function populateBossOverrideSelects(bosses, bossOverride, hiddenBossOverride) {
+  if (Array.isArray(bosses) && bosses.length) {
+    liveUabqBossCatalog = bosses;
+  }
+  const list = liveUabqBossCatalog;
+  const normalBosses = list.filter(b => b && b.id && !b.is_hidden);
+  const hiddenBosses = list.filter(b => b && b.id && b.is_hidden);
+  const fillSelect = (sel, groups, desired) => {
+    if (!sel) return;
+    const prev = desired !== undefined ? String(desired || "").trim() : String(sel.value || "").trim();
+    sel.innerHTML = '<option value="">自动识别</option>';
+    groups.forEach(([label, items]) => {
+      if (!items.length) return;
+      const og = document.createElement("optgroup");
+      og.label = label;
+      items.forEach(b => {
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = b.is_hidden ? `${b.name}（隐秘核心 · ${b.id}）` : `${b.name}（${b.id}）`;
+        og.appendChild(opt);
+      });
+      sel.appendChild(og);
+    });
+    if (prev && ![...sel.options].some(o => o.value === prev)) {
+      sel.appendChild(new Option(`手动指定 · ${prev}`, prev));
+    }
+    sel.value = prev;
+    if (typeof syncCustomSelect === "function") syncCustomSelect(sel);
+  };
+  fillSelect(byId("selBossOverride"), [["常规首领", normalBosses], ["隐秘核心首领", hiddenBosses]], bossOverride);
+  fillSelect(byId("selHiddenBossOverride"), [["隐秘核心首领", hiddenBosses], ["常规首领", normalBosses]], hiddenBossOverride);
+}
+
+function populateBondSubmodelSelect(sel, items, selectedVal) {
+  if (!sel) return;
+  const list = Array.isArray(items) && items.length ? items : [{ id: "", label: "默认出厂权重" }];
+  const desired = String(selectedVal || "").trim();
+  sel.innerHTML = "";
+  const seen = new Set();
+  list.forEach(item => {
+    if (!item || typeof item !== "object") return;
+    const id = String(item.id || "");
+    if (seen.has(id)) return;
+    seen.add(id);
+    sel.appendChild(new Option(String(item.label || id || "默认出厂权重"), id));
+  });
+  if (!seen.has("")) sel.prepend(new Option("默认出厂权重", ""));
+  if (desired && !seen.has(desired)) sel.appendChild(new Option(`当前配置 · ${desired}`, desired));
+  sel.value = desired;
+}
+
+function syncExternalUabqControls(prefs, bosses) {
+  if (prefs && typeof prefs === "object") {
+    liveUabqPrefsCache = { ...liveUabqPrefsCache, ...prefs };
+  }
+  const p = liveUabqPrefsCache;
+  const simSel = byId("selSimRerankBackend");
+  if (simSel && p.sim_rerank_backend) {
+    simSel.value = p.sim_rerank_backend;
+    if (typeof syncCustomSelect === "function") syncCustomSelect(simSel);
+  }
+  const bossDeepChk = byId("chkBossDeepSearch");
+  if (bossDeepChk && typeof p.boss_deep_search === "boolean") {
+    bossDeepChk.checked = p.boss_deep_search;
+  }
+  populateBossOverrideSelects(bosses || liveUabqBossCatalog, p.boss_override, p.hidden_boss_override);
+}
+
+function updateBondSliderReadouts() {
+  const greedEl = byId("prefGreedLevel");
+  const greedVal = byId("prefGreedVal");
+  if (greedEl && greedVal) greedVal.textContent = formatGreedLevelLabel(greedEl.value);
+  const tempEl = byId("prefPlaceTemp");
+  const tempVal = byId("prefPlaceTempVal");
+  if (tempEl && tempVal) {
+    const tv = Number.isFinite(Number(tempEl.value)) ? Number(tempEl.value) : 1.0;
+    tempVal.textContent = tv.toFixed(2);
+  }
+}
 
 async function bondPreferences(model, patch) {
   const res = await fetch("/api/weights/preferences", {
@@ -200,23 +294,108 @@ async function bondPreferences(model, patch) {
   return data;
 }
 
-function bondSummary({prefs, bonds}) {
-  const chosen = bonds.filter(b => prefs.pref_bonds.includes(b.id)).map(b => b.name);
-  byId("bondSummary").textContent = chosen.length > 1 ? "已选 " + chosen.length + " 个" : chosen[0] || "模型决定";
+async function loadLiveUabqGlobalPrefs(bossesFromMeta) {
+  if (Array.isArray(bossesFromMeta) && bossesFromMeta.length) {
+    populateBossOverrideSelects(bossesFromMeta);
+  }
+  try {
+    const targetModel = activePrefModel || "uabq_gf_split";
+    const res = await fetch(`/api/uabq_gf/prefs?model=${encodeURIComponent(targetModel)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.ok) {
+      syncExternalUabqControls(data.prefs, data.bosses);
+    }
+  } catch (_) {}
+}
+
+async function saveGlobalUabqPrefsPatch(patch) {
+  const targets = [];
+  if (activePrefModel && activePrefModel !== "uabq_gf_split") targets.push(activePrefModel);
+  targets.push("uabq_gf_split");
+  let lastData = null;
+  for (const modelKey of targets) {
+    try {
+      const res = await fetch("/api/uabq_gf/prefs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelKey, patch }),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && data.ok) {
+        if (!lastData || modelKey === activePrefModel) lastData = data;
+      }
+    } catch (_) {}
+  }
+  if (lastData && lastData.prefs) {
+    syncExternalUabqControls(lastData.prefs, lastData.bosses);
+  }
+  return lastData;
+}
+
+async function onBossOverrideChange() {
+  const bossId = String(byId("selBossOverride")?.value || "").trim();
+  const hiddenId = String(byId("selHiddenBossOverride")?.value || "").trim();
+  const data = await saveGlobalUabqPrefsPatch({ boss_override: bossId, hidden_boss_override: hiddenId });
+  if (data && typeof showToast === "function") {
+    const bName = liveUabqBossCatalog.find(b => b.id === bossId)?.name || bossId;
+    const hName = liveUabqBossCatalog.find(b => b.id === hiddenId)?.name || hiddenId;
+    if (bossId || hiddenId) {
+      const parts = [bossId ? `R14: ${bName}` : "", hiddenId ? `R15: ${hName}` : ""].filter(Boolean);
+      showToast(`已指定首领覆盖（${parts.join(" / ")}）`);
+    } else {
+      showToast("已恢复首领自动识别");
+    }
+  }
+}
+
+async function onSimRerankPrefChange() {
+  const backend = String(byId("selSimRerankBackend")?.value || "rust").trim();
+  const bossDeep = Boolean(byId("chkBossDeepSearch")?.checked);
+  const data = await saveGlobalUabqPrefsPatch({ sim_rerank_backend: backend, boss_deep_search: bossDeep });
+  if (data && typeof showToast === "function") {
+    showToast(`推演配置已热生效（${backend === "python" ? "Python 快速推演" : "Rust 满校准真战"}${bossDeep ? " · Boss 深入" : ""}）`);
+  }
+}
+
+function bondSummary(data) {
+  const prefs = data?.prefs || {};
+  const bonds = Array.isArray(data?.bonds) ? data.bonds : [];
+  const chosen = bonds.filter(b => (prefs.pref_bonds || []).includes(b.id)).map(b => b.name);
+  const greed = Number(prefs.greed_stack_level ?? 0);
+  const baseTxt = chosen.length > 1 ? "已选 " + chosen.length + " 个" : chosen[0] || "模型决定";
+  byId("bondSummary").textContent = greed > 0 ? `${baseTxt} · 贪${greed.toFixed(1)}` : baseTxt;
   bondTrigger.title = chosen.join("、") || "未指定盟约，由模型决定";
+  syncExternalUabqControls(prefs, data?.bosses);
+  if (data?.model_meta && activePrefModel) {
+    const entry = availableModels.find(m => m.id === activePrefModel);
+    if (entry && entry.alphaark) {
+      entry.alphaark.model_meta = data.model_meta;
+      if (data.model_meta.econ?.label) entry.alphaark.economy_version = data.model_meta.econ.label;
+      if (data.model_meta.place?.label) entry.alphaark.placement_version = data.model_meta.place.label;
+      if (typeof renderAlphaArkInlineCard === "function") renderAlphaArkInlineCard();
+    }
+  }
 }
 
 function syncBondTrigger(model) {
   const next = model?.preference_kind === "bonds" ? model.id : "";
-  bondTrigger.hidden = !next;
+  if (bondTrigger) bondTrigger.hidden = false;
+  const unavail = byId("bondModelUnavailableNote");
+  if (unavail) unavail.hidden = Boolean(next);
+  if (bondForm) bondForm.hidden = !next;
   if (activePrefModel === next) return;
   activePrefModel = next;
   bondRead = null;
-  if (bondPicker.open) bondPicker.close();
-  if (!next) return;
+  if (!next) {
+    if (byId("bondSummary")) byId("bondSummary").textContent = "全局调参";
+    if (bondTrigger) bondTrigger.title = "打开「策略与偏好」抽屉（推演引擎、规则与 12 项托管开关）";
+    if (byId("bondSelectionCount")) byId("bondSelectionCount").textContent = "全局偏好";
+    return;
+  }
   byId("bondSummary").textContent = "读取中";
-  bondTrigger.title = "";
-  // Reuse the pending read when the player opens the list immediately.
+  if (bondTrigger) bondTrigger.title = "";
   const request = bondPreferences(next);
   bondRead = request;
   request.then(data => {
@@ -228,95 +407,236 @@ function syncBondTrigger(model) {
   });
 }
 
-function positionBondPicker() {
-  if (!bondPicker.open) return;
-  const r = bondTrigger.getBoundingClientRect();
-  const w = bondPicker.offsetWidth, h = bondPicker.offsetHeight;
-  const below = r.bottom + 6;
-  const y = below + h <= innerHeight - 10 ? below : r.top - h - 6;
-  bondPicker.style.left = Math.max(10, Math.min(r.left, innerWidth - w - 10)) + "px";
-  bondPicker.style.top = Math.max(10, Math.min(y, innerHeight - h - 10)) + "px";
+const CORE_BOND_ID_SET = new Set([
+  "yanShip", "sargonShip", "victoriaShip", "kjeragShip", "egirShip",
+  "siracusaShip", "kazimierzShip", "ursusShip", "iberiaShip", "lethaniaShip",
+]);
+const CORE_BOND_NAME_SET = new Set([
+  "炎", "萨尔贡", "维多利亚", "谢拉格", "阿戈尔",
+  "叙拉古", "卡西米尔", "乌萨斯", "伊比利亚", "莱塔尼亚",
+]);
+let activeBondCategoryFilter = "all";
+
+function isCoreBondItem(bond) {
+  if (!bond) return false;
+  if (CORE_BOND_ID_SET.has(bond.id) || CORE_BOND_NAME_SET.has(bond.name)) return true;
+  if (Array.isArray(coreBondCatalog) && coreBondCatalog.some(c => c.id === bond.id || c.name === bond.name)) return true;
+  if (Array.isArray(coreCovenants) && coreCovenants.includes(bond.name)) return true;
+  return false;
 }
 
-function refreshBondChoices() {
-  const query = byId("bondQuery").value.trim().toLowerCase();
-  let count = 0, visible = 0;
-  for (const row of byId("prefBonds").children) {
-    row.hidden = !row.textContent.toLowerCase().includes(query);
-    if (!row.hidden) visible++;
-    if (row.firstElementChild.checked) count++;
+function renderGroupedBondChoices(bonds, selectedIds) {
+  const container = byId("prefBonds");
+  if (!container) return;
+  const chosen = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const coreList = [];
+  const subList = [];
+  for (const bond of bonds || []) {
+    if (isCoreBondItem(bond)) coreList.push(bond);
+    else subList.push(bond);
   }
-  byId("noMatchingBonds").hidden = visible !== 0;
-  byId("bondSelectionCount").textContent = count ? "已选 " + count + " 个" : "由模型决定";
-  byId("clearBondPrefs").disabled = !count;
-  positionBondPicker();
-}
-
-async function openBondPreferences() {
-  const model = activePrefModel;
-  if (!model || bondSaving || bondPicker.open || bondTrigger.disabled) return;
-  bondTrigger.disabled = true;
-  try {
-    const data = await (bondRead || bondPreferences(model));
-    if (model !== activePrefModel || model !== byId("selModel").value) return;
-    const {prefs, bonds} = data;
-    bondSummary(data);
-    byId("prefBonds").replaceChildren(...bonds.map(bond => {
+  const buildGroup = (kind, title, badgeClass, items) => {
+    const sec = document.createElement("div");
+    sec.className = "wb-bond-group is-" + kind;
+    sec.dataset.bondGroup = kind;
+    const head = document.createElement("div");
+    head.className = "wb-bond-group-head";
+    head.innerHTML = `<span class="wb-bond-group-label"><i class="wb-bond-dot ${badgeClass}"></i>${title}</span><span class="wb-bond-group-count tnum" data-group-count="${kind}"></span>`;
+    const grid = document.createElement("div");
+    grid.className = "wb-bond-chip-grid";
+    for (const bond of items) {
       const label = document.createElement("label");
+      const isChecked = chosen.has(bond.id);
+      label.className = "wb-bond-chip is-" + kind + (isChecked ? " is-checked" : "");
+      label.dataset.bondCat = kind;
       const item = document.createElement("input");
       item.type = "checkbox";
       item.value = bond.id;
-      item.checked = prefs.pref_bonds.includes(bond.id);
-      label.append(item, document.createTextNode(bond.name));
-      return label;
-    }));
-    byId("prefSafety").value = prefs.safety_profile;
-    byId("prefFloor").value = prefs.emergency_lp_floor;
-    byId("prefCandidates").value = prefs.place_candidates;
-    byId("bondQuery").value = "";
-    byId("bondError").hidden = true;
-    bondTrigger.setAttribute("aria-expanded", "true");
-    bondPicker.showModal();
-    refreshBondChoices();
-    byId("bondQuery").focus({preventScroll:true});
-    bondPicker.scrollTop = 0;
-  } catch (error) { showToast(error.message); }
-  finally { bondTrigger.disabled = false; }
+      item.checked = isChecked;
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = bond.name;
+      label.append(item, nameSpan);
+      grid.appendChild(label);
+    }
+    sec.append(head, grid);
+    return sec;
+  };
+  const nodes = [];
+  if (coreList.length) nodes.push(buildGroup("core", "主盟约 · 阵营", "is-core", coreList));
+  if (subList.length) nodes.push(buildGroup("sub", "副盟约 · 特质", "is-sub", subList));
+  container.replaceChildren(...nodes);
 }
 
-bondTrigger.addEventListener("click", openBondPreferences);
-byId("bondQuery").addEventListener("input", refreshBondChoices);
-byId("bondQuery").addEventListener("keydown", event => {
+function refreshBondChoices() {
+  const query = (byId("bondQuery")?.value || "").trim().toLowerCase();
+  const cat = activeBondCategoryFilter || "all";
+  const container = byId("prefBonds");
+  if (!container) return;
+  let totalChecked = 0;
+  let coreChecked = 0;
+  let subChecked = 0;
+  let totalVisible = 0;
+  let coreTotal = 0;
+  let subTotal = 0;
+
+  for (const groupEl of container.querySelectorAll(".wb-bond-group")) {
+    const gKind = groupEl.dataset.bondGroup;
+    let gVisible = 0;
+    let gChecked = 0;
+    let gTotal = 0;
+    for (const row of groupEl.querySelectorAll(".wb-bond-chip")) {
+      gTotal++;
+      const checked = Boolean(row.querySelector("input")?.checked);
+      row.classList.toggle("is-checked", checked);
+      if (checked) {
+        gChecked++;
+        totalChecked++;
+        if (gKind === "core") coreChecked++;
+        else subChecked++;
+      }
+      const matchQuery = !query || row.textContent.toLowerCase().includes(query);
+      const matchCat = cat === "all"
+        || (cat === "core" && gKind === "core")
+        || (cat === "sub" && gKind === "sub")
+        || (cat === "selected" && checked);
+      row.hidden = !(matchQuery && matchCat);
+      if (!row.hidden) {
+        gVisible++;
+        totalVisible++;
+      }
+    }
+    if (gKind === "core") coreTotal = gTotal;
+    else subTotal = gTotal;
+    groupEl.hidden = gVisible === 0;
+    const cnt = groupEl.querySelector(`[data-group-count="${gKind}"]`);
+    if (cnt) cnt.textContent = gChecked ? `已选 ${gChecked} / ${gTotal}` : `${gTotal} 项`;
+  }
+
+  for (const btn of document.querySelectorAll("#bondFilterTabs [data-bond-cat]")) {
+    const k = btn.dataset.bondCat;
+    const active = k === cat;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    if (k === "all") btn.textContent = `全部 ${coreTotal + subTotal}`;
+    else if (k === "core") btn.textContent = `主盟约 ${coreTotal}`;
+    else if (k === "sub") btn.textContent = `副盟约 ${subTotal}`;
+    else if (k === "selected") btn.textContent = `已选 ${totalChecked}`;
+  }
+
+  if (byId("noMatchingBonds")) byId("noMatchingBonds").hidden = totalVisible !== 0;
+  if (byId("bondSelectionCount")) {
+    byId("bondSelectionCount").textContent = totalChecked
+      ? `主 ${coreChecked} · 副 ${subChecked}`
+      : "由模型决定";
+  }
+  if (byId("clearBondPrefs")) byId("clearBondPrefs").disabled = !totalChecked;
+}
+
+async function hydrateBondDrawer() {
+  const model = activePrefModel;
+  const unavail = byId("bondModelUnavailableNote");
+  if (unavail) unavail.hidden = Boolean(model);
+  if (bondForm) bondForm.hidden = !model;
+  if (!model || bondSaving) return;
+  try {
+    const data = await (bondRead || bondPreferences(model));
+    if (model !== activePrefModel || model !== byId("selModel")?.value) return;
+    const {prefs, bonds, submodels, model_meta} = data;
+    bondSummary(data);
+    const metaBar = byId("bondModelMetaSummary");
+    if (metaBar) {
+      if (model_meta?.summary) {
+        metaBar.textContent = "当前权重：" + model_meta.summary;
+        metaBar.hidden = false;
+      } else {
+        metaBar.hidden = true;
+      }
+    }
+    renderGroupedBondChoices(bonds, prefs.pref_bonds || []);
+    byId("prefSafety").value = prefs.safety_profile || "balanced";
+    byId("prefFloor").value = prefs.emergency_lp_floor ?? 8;
+    byId("prefCandidates").value = prefs.place_candidates ?? 8;
+    const greedEl = byId("prefGreedLevel");
+    if (greedEl) greedEl.value = String(prefs.greed_stack_level ?? 0.0);
+    const econOptEl = byId("prefEconOptWeight");
+    if (econOptEl) econOptEl.value = String(prefs.econ_option_weight ?? 1.0);
+    const steerEl = byId("prefSteeringMode");
+    if (steerEl) steerEl.value = prefs.pref_steering_mode || "auto";
+    const m3El = byId("prefM3Align");
+    if (m3El) m3El.value = String(prefs.m3_align_tot_p ?? 3.8);
+    const tempEl = byId("prefPlaceTemp");
+    if (tempEl) tempEl.value = String(prefs.place_temperature ?? 1.0);
+    const repoEl = byId("prefRepositionMode");
+    if (repoEl) repoEl.value = prefs.layout_reposition_mode || "stable";
+    const diyEl = byId("prefStrongDiyBias");
+    if (diyEl) diyEl.checked = prefs.enable_strong_diy_bias !== false;
+    populateBondSubmodelSelect(byId("prefEconSubmodel"), submodels?.econ, prefs.econ_submodel || "");
+    populateBondSubmodelSelect(byId("prefPlaceSubmodel"), submodels?.place, prefs.place_submodel || "");
+    updateBondSliderReadouts();
+    if (byId("bondQuery")) byId("bondQuery").value = "";
+    if (byId("bondError")) byId("bondError").hidden = true;
+    refreshBondChoices();
+  } catch (error) { showToast(error.message); }
+}
+
+async function openBondPreferences() {
+  openStrategyDrawer(activePrefModel ? "bond" : "engine");
+}
+
+bondTrigger?.addEventListener("click", openBondPreferences);
+byId("bondQuery")?.addEventListener("input", refreshBondChoices);
+byId("bondQuery")?.addEventListener("keydown", event => {
   if (event.key === "Enter") event.preventDefault();
 });
-byId("prefBonds").addEventListener("change", refreshBondChoices);
-byId("clearBondPrefs").addEventListener("click", () => {
+byId("prefBonds")?.addEventListener("change", refreshBondChoices);
+byId("prefGreedLevel")?.addEventListener("input", updateBondSliderReadouts);
+byId("prefPlaceTemp")?.addEventListener("input", updateBondSliderReadouts);
+document.querySelectorAll("#strategyDrawer [data-greed-preset]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const el = byId("prefGreedLevel");
+    if (el) el.value = btn.dataset.greedPreset || "0";
+    updateBondSliderReadouts();
+  });
+});
+byId("clearBondPrefs")?.addEventListener("click", () => {
   for (const input of byId("prefBonds").querySelectorAll("input")) input.checked = false;
-  byId("bondQuery").value = "";
+  if (byId("bondQuery")) byId("bondQuery").value = "";
+  activeBondCategoryFilter = "all";
   refreshBondChoices();
 });
-window.addEventListener("resize", positionBondPicker);
-byId("cancelBondPrefs").addEventListener("click", () => bondPicker.close());
-bondPicker.addEventListener("cancel", event => { if (bondSaving) event.preventDefault(); });
-bondPicker.addEventListener("close", () => {
-  bondTrigger.setAttribute("aria-expanded", "false");
-  if (!bondTrigger.hidden) bondTrigger.focus({preventScroll:true});
+document.querySelectorAll("#bondFilterTabs [data-bond-cat]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    activeBondCategoryFilter = btn.dataset.bondCat || "all";
+    refreshBondChoices();
+  });
 });
-bondPicker.addEventListener("click", event => {
-  if (event.target !== bondPicker || bondSaving) return;
-  const r = bondPicker.getBoundingClientRect();
-  if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom)
-    bondPicker.close();
+bondPicker?.addEventListener("cancel", event => { if (bondSaving) event.preventDefault(); });
+bondPicker?.addEventListener("close", () => {
+  bondTrigger?.setAttribute("aria-expanded", "false");
 });
 
-bondForm.addEventListener("submit", async event => {
+bondForm?.addEventListener("submit", async event => {
   event.preventDefault();
   const model = activePrefModel;
   if (!model || bondSaving || model !== byId("selModel").value || !bondForm.reportValidity()) return;
   const patch = {
-    pref_bonds:[...byId("prefBonds").querySelectorAll(":checked")].map(x => x.value),
-    safety_profile:byId("prefSafety").value, emergency_lp_floor:Number(byId("prefFloor").value),
-    place_candidates:Number(byId("prefCandidates").value)
+    pref_bonds: [...byId("prefBonds").querySelectorAll(":checked")].map(x => x.value),
+    safety_profile: byId("prefSafety").value,
+    emergency_lp_floor: Number(byId("prefFloor").value),
+    place_candidates: Number(byId("prefCandidates").value),
+    greed_stack_level: Number(byId("prefGreedLevel")?.value ?? 0.0),
+    econ_option_weight: Number(byId("prefEconOptWeight")?.value ?? 1.0),
+    pref_steering_mode: byId("prefSteeringMode")?.value || "auto",
+    m3_align_tot_p: Number(byId("prefM3Align")?.value ?? 3.8),
+    sim_rerank_backend: byId("selSimRerankBackend")?.value || "rust",
+    boss_deep_search: byId("chkBossDeepSearch") ? Boolean(byId("chkBossDeepSearch").checked) : true,
+    boss_override: String(byId("selBossOverride")?.value || "").trim(),
+    hidden_boss_override: String(byId("selHiddenBossOverride")?.value || "").trim(),
+    place_temperature: Number(byId("prefPlaceTemp")?.value ?? 1.0),
+    layout_reposition_mode: byId("prefRepositionMode")?.value || "stable",
+    enable_strong_diy_bias: byId("prefStrongDiyBias") ? Boolean(byId("prefStrongDiyBias").checked) : true,
+    econ_submodel: String(byId("prefEconSubmodel")?.value || "").trim(),
+    place_submodel: String(byId("prefPlaceSubmodel")?.value || "").trim(),
   };
   bondSaving = true;
   byId("bondError").hidden = true;
@@ -327,7 +647,7 @@ bondForm.addEventListener("submit", async event => {
     if (model !== activePrefModel) return;
     bondSummary(data);
     bondPicker.close();
-    showToast("盟约和保命偏好已更新");
+    showToast("盟约、贪欲、推演与权重偏好已热生效");
   } catch (error) {
     byId("bondError").textContent = error.message || "保存失败，请重试";
     byId("bondError").hidden = false;
@@ -372,7 +692,7 @@ function paintThinking() {
 }
 
 function syncThinkingModel(model) {
-  nativeThinking = model?.native_prepfin === true || model?.id === "alphaark_v040" || model?.id === "rain040";
+  nativeThinking = model?.native_prepfin === true || model?.id === "alphaark_v040" || model?.id === "rain040" || model?.id === "alphaark_r4gain";
   // The native engine has no combat versus stacking preference.
   byId("placementPreference").hidden = nativeThinking;
   paintThinking();

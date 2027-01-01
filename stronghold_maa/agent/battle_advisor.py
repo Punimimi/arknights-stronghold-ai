@@ -21,7 +21,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from copy import copy
+from copy import copy, deepcopy
+from functools import partial
+from types import SimpleNamespace
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 import math
 from pathlib import Path
@@ -560,6 +562,112 @@ def _normalize_facing(raw: Any) -> str:
     return val if val in FACINGS else "right"
 
 
+_FULL_AUTO_TASK_MODES = frozenset({"auto", "full_auto", "auto_play"})
+_MANUAL_ASSIST_TASK_MODES = frozenset(
+    {"advisor", "hand_play", "manual_assist", "assist", "assist_only", "single", "dry", "check"}
+)
+
+
+def _has_real_packet_bridge(owner: Any) -> bool:
+    """检测控制器是否已挂载混合全自动抓包桥接，避免误把未配置 Mock 的惰性子属性当成桥接。"""
+    raw_dict = getattr(owner, "__dict__", None)
+    if isinstance(raw_dict, dict):
+        return raw_dict.get("_packet_bridge") is not None
+    return getattr(owner, "_packet_bridge", None) is not None
+
+
+def _detect_full_auto_mode(owner_or_snapshot: Any) -> bool | None:
+    """
+    识别调用方运行模式：
+      - True:  全自动托管模式（auto），按 auto_hand_advice_enabled 开关门控手操建议；
+      - False: 独立手操监听/辅助/自检/演练模式（advisor/single/dry/check），始终计算手操建议；
+      - None:  未携带运行模式信息（如单元测试 mock/snapshot），保持向后兼容默认开启。
+    """
+    if owner_or_snapshot is None:
+        return None
+
+    if isinstance(owner_or_snapshot, Mapping):
+        for flag_key in ("is_full_auto", "full_auto"):
+            flag_val = owner_or_snapshot.get(flag_key)
+            if isinstance(flag_val, bool):
+                return flag_val
+        for mode_key in ("task_mode", "run_mode", "mode"):
+            raw = owner_or_snapshot.get(mode_key)
+            if isinstance(raw, str) and raw.strip():
+                norm = raw.strip().lower()
+                if norm in _FULL_AUTO_TASK_MODES:
+                    return True
+                if norm in _MANUAL_ASSIST_TASK_MODES:
+                    return False
+        match = owner_or_snapshot.get("match")
+        if isinstance(match, Mapping):
+            for mode_key in ("task_mode", "run_mode", "mode"):
+                raw = match.get(mode_key)
+                if isinstance(raw, str) and raw.strip():
+                    norm = raw.strip().lower()
+                    if norm in _FULL_AUTO_TASK_MODES:
+                        return True
+                    if norm in _MANUAL_ASSIST_TASK_MODES:
+                        return False
+        return None
+
+    explicit_flag = getattr(owner_or_snapshot, "_is_full_auto", None)
+    if isinstance(explicit_flag, bool):
+        return explicit_flag
+
+    for attr in ("_task_mode", "task_mode", "run_mode"):
+        raw = getattr(owner_or_snapshot, attr, None)
+        if isinstance(raw, str) and raw.strip():
+            norm = raw.strip().lower()
+            if norm in _FULL_AUTO_TASK_MODES:
+                return True
+            if norm in _MANUAL_ASSIST_TASK_MODES:
+                return False
+
+    match_loop_id = getattr(owner_or_snapshot, "match_loop_id", None)
+    if isinstance(match_loop_id, str) and match_loop_id.strip():
+        return True
+    if _has_real_packet_bridge(owner_or_snapshot):
+        return True
+
+    return None
+
+
+def is_hand_advice_enabled_for_owner(owner_or_snapshot: Any) -> bool:
+    """
+    判定当前上下文是否应计算额外手操建议（advise_hand_play）：
+      - 独立手操监听/手动辅助/自检/演练模式：始终返回 True；
+      - 全自动托管模式（auto）：实时读取 auto_hand_advice_enabled（默认 False，支持局中热切换）；
+      - 未标记任务模式的单测 mock / 字典快照 / 裸控制器：默认返回 True 保持向后兼容。
+    """
+    is_full_auto = _detect_full_auto_mode(owner_or_snapshot)
+    if is_full_auto is not True:
+        return True
+
+    if isinstance(owner_or_snapshot, Mapping):
+        if owner_or_snapshot.get("auto_hand_advice_enabled") is True:
+            return True
+        mc_map = owner_or_snapshot.get("manual_control")
+        if isinstance(mc_map, Mapping):
+            return mc_map.get("auto_hand_advice_enabled") is True
+        return False
+
+    read_mc = getattr(owner_or_snapshot, "read_manual_control", None)
+    if callable(read_mc):
+        try:
+            mc = read_mc()
+        except Exception:
+            mc = None
+        if isinstance(mc, Mapping):
+            return mc.get("auto_hand_advice_enabled") is True
+
+    if getattr(owner_or_snapshot, "auto_hand_advice_enabled", None) is True:
+        return True
+    if getattr(owner_or_snapshot, "_auto_hand_advice_enabled", None) is True:
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # 核心顾问引擎：BattleAdvisor
 # ---------------------------------------------------------------------------
@@ -570,7 +678,12 @@ class BattleAdvisor:
 
     DEFAULT_SEEDS = 3
     REFERENCE_ID = "uabq_gf_split"
-    REFERENCE_NAME = "啊噗噜派 0.6"
+    REFERENCE_NAME = "啊噗噜派 0.7"
+    _PREVIEW_FIELDS = (
+        "counts", "fielded", "benched", "links", "froze", "advice_limits", "avoid_covenants",
+        "_match_banned_core", "_match_banned_add", "_equipment_slot", "upgrade_blocked_round",
+        "_strategy_skill_blocked_round", "stand_in_map", "stand_in_variants",
+    )
 
     def __init__(self, *, cache_size: int = 256, default_seeds: int = DEFAULT_SEEDS,
                  use_reference: bool = False) -> None:
@@ -605,9 +718,7 @@ class BattleAdvisor:
             preview = copy(self._reference)
         # No preview writes to the runner's match ledger. Preserve safety vetoes
         # and the observed card order without importing an unrelated model's plans.
-        for key in ("counts", "fielded", "benched", "links", "froze", "advice_limits", "avoid_covenants",
-                    "_match_banned_core", "_match_banned_add", "_equipment_slot", "upgrade_blocked_round",
-                    "_strategy_skill_blocked_round", "stand_in_map", "stand_in_variants"):
+        for key in self._PREVIEW_FIELDS:
             if hasattr(active, key):
                 setattr(preview, key, copy(getattr(active, key)))
         return preview
@@ -1977,6 +2088,20 @@ class BattleAdvisor:
             )
         return rec_list, move_arrows
 
+    def _advise_reference(self, active, view, st, rnd, blocked, rejected_equips):
+        try:
+            reference = self._reference_preview(active)
+            if reference is None:
+                return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                      notice="未安装啊噗噜派 0.7。含模型完整版提供战斗建议。")
+            return self._advise_alphaark(reference, view, st, rnd, self.REFERENCE_NAME,
+                                         blocked=blocked, rejected_equips=rejected_equips)
+        except Exception:
+            # Missing components or a new unsupported card should not stop
+            # the user's selected execution policy or invent a Ready action.
+            return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
+                                  notice="啊噗噜派 0.7 暂时无法给出建议，等待下一次局面更新。")
+
     def advise_hand_play(
         self,
         brain: Any,
@@ -1986,11 +2111,16 @@ class BattleAdvisor:
         locked_board: dict[tuple[int, int], str] | None = None,
         blocked=(),
         rejected_equips=(),
-    ) -> HandPlayAdvice:
+        submit=None,
+    ) -> HandPlayAdvice | None:
         """
         为玩家手操提供 Top-3 可执行动作建议与棋盘落位指引。
         保证对传入的 brain / owner_or_snapshot / live_state 严格只读、零副作用。
+        全自动模式下默认关闭（由 auto_hand_advice_enabled 开关控制），关闭时立即返回 None，零模型加载与推理开销；
+        全自动开启且使用其他模型时，通过 submit 投递至后台单槽线程异步计算，独立手操/辅助模式与 0.7 本身保持同步。
         """
+        if not is_hand_advice_enabled_for_owner(owner_or_snapshot):
+            return None
         st = self._ensure_live_state(brain, live_state)
         view = self._extract_owner_view(owner_or_snapshot, brain, st)
         eff_locked = dict(locked_board) if locked_board is not None else dict(view["board_unit_records"])
@@ -1999,21 +2129,23 @@ class BattleAdvisor:
         engine_name = str(getattr(brain, "active_engine_name", type(brain).__name__))
 
         if self._use_reference:
-            try:
-                reference = self._reference_preview(brain)
-                if reference is None:
-                    return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
-                                          notice="未安装啊噗噜派 0.6。含模型完整版提供战斗建议。")
-                # A freshly loaded reference has never seen this match. Inherit
-                # the live cap, covenant layers and any missing HUD values.
-                view["match_env"] = brain.env
-                return self._advise_alphaark(reference, view, st, rnd, self.REFERENCE_NAME,
-                                             blocked=blocked, rejected_equips=rejected_equips)
-            except Exception:
-                # Missing components or a new unsupported card should not stop
-                # the user's selected execution policy or invent a Ready action.
-                return HandPlayAdvice(rnd, self.REFERENCE_NAME, [], [],
-                                      notice="啊噗噜派 0.6 暂时无法给出建议，等待下一次局面更新。")
+            if (submit is not None
+                    and _detect_full_auto_mode(owner_or_snapshot) is not False
+                    and getattr(brain, "variant", None) != self.REFERENCE_ID):
+                # Copy only plain constraint/HUD data. The worker never receives the
+                # live controller, policy, executor, or a mutable match environment.
+                active = SimpleNamespace(**{k: getattr(brain, k) for k in self._PREVIEW_FIELDS
+                                             if hasattr(brain, k)})
+                env = getattr(brain, "env", None)
+                env_fields = ("level", "money", "hp", "upgrade_cost", "frozen", "layers", "strategy_id", "deploy_cap")
+                view["match_env"] = SimpleNamespace(
+                    map_data=SimpleNamespace(map_id=getattr(getattr(env, "map_data", None), "map_id", "")),
+                    **{k: getattr(env, k) for k in env_fields if hasattr(env, k)})
+                args = deepcopy((active, view, st, rnd, blocked, rejected_equips))
+                submit(partial(self._advise_reference, *args))
+                return None
+            view["match_env"] = brain.env
+            return self._advise_reference(brain, view, st, rnd, blocked, rejected_equips)
         if getattr(brain, "is_alphaark", False):
             return self._advise_alphaark(brain, view, st, rnd, engine_name,
                                          blocked=blocked, rejected_equips=rejected_equips)
@@ -2447,7 +2579,7 @@ class BattleAdvisor:
         except Exception as exc:
             if self._use_reference:
                 return HandPlayAdvice(rnd, engine_name, [], rec_placements,
-                                      notice="啊噗噜派 0.6 暂时无法排序，等待下一次局面更新。")
+                                      notice="啊噗噜派 0.7 暂时无法排序，等待下一次局面更新。")
             return HandPlayAdvice(
                 round_num=rnd,
                 engine_name=engine_name,
