@@ -470,11 +470,12 @@ def evaluate_positional_stacking(
         except (TypeError, ValueError):
             rnd = 1
     st_map = state if isinstance(state, Mapping) else {}
+    # Note: state["boss"] carries the match's R14 boss ID from Round 1 onward and
+    # must NOT mark Rounds 1-13 as boss combat.
     is_boss_combat = (
         rnd >= 14
         or bool(st_map.get("is_boss_wave"))
         or bool(st_map.get("boss_wave"))
-        or bool(str(st_map.get("boss") or "").strip())
     )
     if is_boss_combat or not placed:
         return {
@@ -1054,6 +1055,7 @@ def normalize_layout_rerank_summary(
     expected_leaks: float | None = None
     expected_hp_loss: float | None = None
     boss_hp_remaining: float | None = None
+    boss_damage_share: float | None = None
 
     if out.get("reason") == "rust_search":
         wp = _pair_after(search, "win")
@@ -1063,15 +1065,21 @@ def normalize_layout_rerank_summary(
         leaks = _pair_after(search, "leaks")
         expected_leaks = round(leaks, 4) if leaks is not None else None
         lp = _pair_after(search, "lp")
-        expected_hp_loss = round(lp, 2) if lp is not None else None
+        # In solo_boss mode Rust stores boss defeat rate (0/1) in `lp`, not player LP loss.
+        if lp is not None and mode != "solo_boss":
+            expected_hp_loss = round(lp, 2)
         explicit_bhp = _finite_float(search.get("boss_hp_remaining"))
         if explicit_bhp is not None:
             boss_hp_remaining = round(max(0.0, explicit_bhp), 4)
         else:
             dmg = _pair_after(search, "damage")
             if dmg is not None:
-                boss_hp_remaining = round(max(0.0, 1.0 - dmg), 4)
-            elif boss_context and win_prob is not None and win_prob >= 1.0:
+                if mode == "team_boss":
+                    # In team_boss mode `damage` is this seat's own share of the shared boss HP pool.
+                    boss_damage_share = round(max(0.0, dmg), 4)
+                else:
+                    boss_hp_remaining = round(max(0.0, 1.0 - dmg), 4)
+            elif boss_context and mode != "team_boss" and win_prob is not None and win_prob >= 1.0:
                 boss_hp_remaining = 0.0
     elif picked is not None:
         wp = _finite_float(picked.get("win_prob"))
@@ -1111,6 +1119,7 @@ def normalize_layout_rerank_summary(
         "expected_leaks": expected_leaks,
         "expected_hp_loss": expected_hp_loss,
         "boss_hp_remaining": boss_hp_remaining,
+        **({"boss_damage_share": boss_damage_share} if boss_damage_share is not None else {}),
         "changed": bool(out.get("changed", False)),
         "elapsed_ms": elapsed_ms,
         "total_evals": total_evals,
