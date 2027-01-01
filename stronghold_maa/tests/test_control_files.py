@@ -9,6 +9,7 @@ import pytest
 import run_live
 import web_ui
 from agent import runtime
+from agent.coop_emotes import emote_settings
 from agent.manual_control import read_control
 from agent.portable_assets import MARKER
 
@@ -17,6 +18,7 @@ def test_unreadable_preferences_are_never_replaced_or_replayed(tmp_path):
     ctrl = web_ui.StrongholdWebController(root_dir=tmp_path)
     file = ctrl.control_file
     slots = {"opening": 3, "win": 6, "loss": 1}
+    expected_slots = emote_settings(slots)
     assert ctrl.update_manual_control({"coop_emotes": slots})[0]
     raw = file.read_bytes()
     for error, hint in ((PermissionError("private"), "权限"), (ValueError("broken"), "格式"),
@@ -29,9 +31,9 @@ def test_unreadable_preferences_are_never_replaced_or_replayed(tmp_path):
             assert str(error) not in state["control_error"]
             assert not {"control_error", "control_unavailable"} & runtime.control_preferences(state).keys()
             ok, msg, st = ctrl.update_manual_control({"coop_emotes": {"win": 5}})
-            assert not ok and hint in msg and st["coop_emotes"] == slots
+            assert not ok and hint in msg and st["coop_emotes"] == expected_slots
         assert file.read_bytes() == raw
-    assert ctrl.get_manual_control()["coop_emotes"] == slots
+    assert ctrl.get_manual_control()["coop_emotes"] == expected_slots
     runtime.write_control(file, state)
     assert not {"control_unavailable", "control_error"} & json.loads(file.read_bytes()).keys()
 
