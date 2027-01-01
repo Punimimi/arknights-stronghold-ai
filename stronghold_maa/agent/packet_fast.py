@@ -4049,8 +4049,13 @@ class PacketFastController:
             if (not drag_window(sid, kind) or st.money is None or st.money < (spec.cost if cost is None else cost)
                     or not tracker.drag_available(spec, st.round_num, p.strategy_command_id, p.strategy_command_left)):
                 return False
+            st_target = (
+                self._state_for_alphaark_observe(st)
+                if spec.target_scope in ("shop_char", "shop_equip") and p.roster_known
+                else st
+            )
             return choose_drag_target(
-                spec, seat=seat, st=st, catalog=catalog, tracker=tracker, kind=kind,
+                spec, seat=seat, st=st_target, catalog=catalog, tracker=tracker, kind=kind,
                 hand_free=free, sale_uid=(getattr(choice, "raw", None) or {}).get("uid"), blocked=blocked, packet=p,
             ) is not None
         return evaluate_no_target_command(
@@ -4060,6 +4065,371 @@ class PacketFastController:
             packet_left=p.strategy_command_left, packet_cost=cost, hud_ready=True,
             want_refresh=kind in ("end", "refresh"), paid_refresh=paid_refresh_requested(st, kind, q, p),
         ).should_use
+
+    def _try_packet_commander_skill(
+        self,
+        st: LiveScreenState,
+        kind: str,
+        seat: Any,
+        choice: Any,
+        blocked: set[Any],
+        *,
+        control: dict[str, Any] | None = None,
+        dry_run: bool,
+        on_status: Callable[[str], None] | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> tuple[str, str]:
+        """在抓包权威同步状态下直接执行点击型与滑动目标型主动策略技能，避免整回合退回 OCR。
+
+        返回 `(status, label)`：
+          - `("ok", label)`: 手势已发送并收到服务端 `CommandToken` 消耗回执，留在抓包快速通道继续决策；
+          - `("retry", "")`: 准备镜头期间报文已变化，未发送手势，按最新状态重新决策；
+          - `("phase_changed", "")`: 等待回执期间回合/阶段变化；
+          - `("paused", "")`: 人工接管或停止信号中断；
+          - `("degrade", "")`: 不满足抓包直发前提或回执超时，无损交由原有 `commander_review` OCR 兜底。
+        """
+        from .commander_skills import (
+            CLICK_NO_TARGET_BANDS,
+            NoTargetSkillTracker,
+            evaluate_no_target_command,
+            paid_refresh_requested,
+        )
+        from .skill_targets import REPLACES_SALE, SHOP_CHANGES, choose_drag_target, drag_window, replaced_by_bond
+        from .strategy_skills import CommandToken, SKILLS, perform, selected_strategy, usable
+
+        if dry_run or self.actor is None or self.owner is None or self._shadow is not None:
+            return "degrade", ""
+        p = self.state
+        if (not p.roster_known or not p.is_rest_phase or p.is_spectating or p.is_battle
+                or p.is_ready or p.in_promo_pick or p.decision_active or p.is_question_round
+                or p.round_num != st.round_num):
+            return "degrade", ""
+        sid = selected_strategy(getattr(self.owner, "match_strategy_id", ""), p)
+        spec = SKILLS.get(sid)
+        if not spec or sid == "band_protect":
+            return "degrade", ""
+        model_native = sid == "band_gain" and kind == "strategy_skill"
+        mc = control if isinstance(control, dict) else (
+            self.owner.read_manual_control()
+            if hasattr(self.owner, "read_manual_control") else {}
+        )
+        if not model_native and not mc.get("auto_commander_skill", False):
+            return "degrade", ""
+
+        before = CommandToken.read(p, st.round_num)
+        if not before or before.strategy != sid or before.left is None or before.left <= 0 or not usable(p):
+            return "degrade", ""
+        token = self.owner._state_round_token(st)
+        if not token:
+            return "degrade", ""
+        q = getattr(seat, "state", {}) or {}
+        catalog = getattr(getattr(self.brain, "env", None), "catalog", None)
+        if not model_native and replaced_by_bond(sid, q, catalog):
+            return "degrade", ""
+
+        tracker = getattr(self.owner, "_no_target_skill_tracker", None)
+        if not isinstance(tracker, NoTargetSkillTracker):
+            tracker = NoTargetSkillTracker()
+            self.owner._no_target_skill_tracker = tracker
+        tracker.bind(sid)
+        tracker.sync_round(token)
+        free = 0 if st.hand_full else max(0, 10 - len(p.bench_units))
+        cost_pkt = p.strategy_command_cost if p.strategy_command_cost_known else None
+        cost = spec.cost if cost_pkt is None else cost_pkt
+        if st.money is None or st.money < cost or cost < 0:
+            return "degrade", ""
+
+        target: dict[str, Any] | None = None
+        need_shop_view: bool | None = None
+        shop_kind = "buy"
+        click_dec = None
+
+        if spec.interaction == "click":
+            if sid not in CLICK_NO_TARGET_BANDS:
+                return "degrade", ""
+            if ACT_REFRESH in blocked and sid in ("band_yan", "band_support", "band_high", "band_price"):
+                return "degrade", ""
+            shop_cards = getattr(st, "shop_cards", None)
+            uncertain = getattr(st, "uncertain_shop_slots", None)
+            if uncertain and shop_cards:
+                shop_cards = {slot: card for slot, card in shop_cards.items() if slot not in uncertain}
+            click_dec = evaluate_no_target_command(
+                sid, round_num=st.round_num, round_token=token, tracker=tracker,
+                funds=st.money, shop_level=st.level, shop_cards=shop_cards,
+                hand_free=free, board_count=len(p.board_units), command_id=before.cmd_id,
+                packet_left=before.left, packet_cost=cost_pkt, hud_ready=True,
+                want_refresh=kind in ("end", "refresh"),
+                paid_refresh=paid_refresh_requested(st, kind, q, p),
+            )
+            if not click_dec.should_use:
+                return "degrade", ""
+        elif spec.interaction == "drag_target":
+            if model_native:
+                target_uid = (getattr(choice, "raw", None) or {}).get("target_uid")
+                if type(target_uid) is not int or seat is None:
+                    return "degrade", ""
+                if hasattr(seat, "identity"):
+                    try:
+                        target = seat.identity(target_uid)
+                    except (KeyError, ValueError, TypeError):
+                        return "degrade", ""
+                else:
+                    target = (getattr(seat, "pieces", None) or {}).get(target_uid)
+                if not isinstance(target, dict):
+                    return "degrade", ""
+            else:
+                if sid in REPLACES_SALE and ("sell" in blocked or ACT_REFRESH in blocked):
+                    return "degrade", ""
+                if (not drag_window(sid, kind)
+                        or not tracker.drag_available(spec, st.round_num, before.cmd_id, before.left)):
+                    return "degrade", ""
+                sale_uid = (getattr(choice, "raw", None) or {}).get("uid")
+                st_target = (
+                    self._state_for_alphaark_observe(st)
+                    if spec.target_scope in ("shop_char", "shop_equip") and p.roster_known
+                    else st
+                )
+                target = choose_drag_target(
+                    spec, seat=seat, st=st_target, catalog=catalog, tracker=tracker, kind=kind,
+                    hand_free=free, sale_uid=sale_uid, blocked=blocked, packet=p,
+                )
+                if not isinstance(target, dict):
+                    return "degrade", ""
+
+            # 在抓包权威名册/商店/棋盘上二次核验落点，防精锐/持装/召唤物/存疑格/已购槽误操作。
+            destructive = sid in REPLACES_SALE
+            if "cell" in target:
+                cell = tuple(target["cell"])
+                unit = p.board_units.get(cell)
+                has_equip = bool(
+                    isinstance(unit, dict)
+                    and (unit.get("equips") or unit.get("equip_items") or unit.get("items"))
+                )
+                if (cell in p.summon_board_cells or not isinstance(unit, dict)
+                        or unit.get("uncertain")
+                        or (destructive and (unit.get("elite") or has_equip))):
+                    return "degrade", ""
+            elif "slot" in target:
+                slot = int(target["slot"])
+                unit = p.bench_units.get(slot)
+                bench_summons = getattr(p, "bench_summon_slots", ()) or ()
+                has_equip = bool(
+                    isinstance(unit, dict)
+                    and (unit.get("equips") or unit.get("equip_items") or unit.get("items"))
+                )
+                if (slot in bench_summons or not isinstance(unit, dict)
+                        or unit.get("is_summon") or unit.get("uncertain")
+                        or (destructive and (unit.get("elite") or has_equip))):
+                    return "degrade", ""
+            elif "shop_slot" in target:
+                shop_slot = int(target["shop_slot"])
+                card = p.shop_cards.get(shop_slot)
+                expected_kind = "operator" if spec.target_scope == "shop_char" else "equipment"
+                if (not isinstance(card, dict) or card.get("bought") or card.get("uncertain")
+                        or card.get("kind") != expected_kind):
+                    return "degrade", ""
+            elif "tile" in target:
+                tile = tuple(target["tile"])
+                if tile in p.board_units or tile in p.summon_board_cells or tile in tracker.acted_tiles:
+                    return "degrade", ""
+            else:
+                return "degrade", ""
+
+            if spec.collapse_shop_before_act:
+                need_shop_view = False
+                shop_kind = "sell" if destructive else "board"
+            elif spec.target_scope in ("shop_char", "shop_equip"):
+                need_shop_view = True
+                shop_kind = "buy"
+        else:
+            return "degrade", ""
+
+        if need_shop_view is not None:
+            if not self._prepare_live_action_view(
+                st, on_status=on_status, stop_event=stop_event, shop=need_shop_view, shop_kind=shop_kind,
+            ):
+                if self._retry_interrupted(stop_event):
+                    return "paused", ""
+                return "retry", ""
+            if CommandToken.read(p, st.round_num) != before:
+                return "retry", ""
+            if isinstance(target, dict) and "shop_slot" in target:
+                shop_slot = int(target["shop_slot"])
+                card = p.shop_cards.get(shop_slot)
+                expected_kind = "operator" if spec.target_scope == "shop_char" else "equipment"
+                if (not isinstance(card, dict) or card.get("bought") or card.get("uncertain")
+                        or card.get("kind") != expected_kind):
+                    return "retry", ""
+                live_theme = str(p.theme or target.get("theme") or "terminal")
+                if live_theme in ("terminal", "closure", "ursus") and live_theme != target.get("theme"):
+                    target = {**target, "theme": live_theme}
+
+        if self._retry_interrupted(stop_event):
+            return "paused", ""
+        if self._check_source_unreadable() is not None:
+            return "degrade", ""
+        check_auto = getattr(self.owner, "_check_auto_input", None)
+        if callable(check_auto):
+            check_auto(None if model_native else "auto_commander_skill")
+
+        before_board = deepcopy(p.board_units)
+        before_bench = deepcopy(p.bench_units)
+        before_equip_bag = deepcopy(p.equip_bag)
+        before_shop_cards = deepcopy(p.shop_cards)
+        before_board_eids = dict(p.board_entity_ids)
+        before_bench_eids = dict(p.bench_entity_ids)
+        before_promo = bool(p.in_promo_pick)
+        prev_seq = p.last_seq
+        expects_shop_change = (
+            sid in SHOP_CHANGES
+            or bool(click_dec and click_dec.refreshes_shop)
+            or (spec.interaction == "click" and sid in ("band_yan", "band_support", "band_high", "band_price"))
+        )
+        expects_shop_and_bench = spec.interaction == "click" and sid in ("band_rich", "band_closeout")
+        target_name = str((target or {}).get("name") or "")
+        if target_name:
+            target_desc = target_name
+        elif isinstance(target, dict) and "tile" in target:
+            tx, ty = target["tile"]
+            target_desc = f"格子({tx}, {ty})"
+        elif isinstance(target, dict) and "shop_slot" in target:
+            target_desc = f"商店#{target['shop_slot']}"
+        else:
+            target_desc = ""
+
+        # 按已发送手势先扣减本地预算，即使回执迟到也绝不重复施放单局限次或移除类指令。
+        tracker.record_attempt(token, packet_left=before.left)
+        if not perform(self.actor, spec, target, expanded=bool(p.shop_expanded)):
+            return "degrade", ""
+        if need_shop_view is not None:
+            p.shop_expanded = bool(need_shop_view)
+
+        # 等待服务端回执确认指令消耗，并留 0.35s 吸收同批次下发的商店/名册/三连尾包（不因仅扣费而提前退出）。
+        timeout_sec = max(float(self.ack_timeout_sec), 2.5)
+        deadline = time.monotonic() + timeout_sec
+        cmd_confirmed_at: float | None = None
+        cmd_confirmed = before.confirmed(p)
+        state_changed = False
+
+        def _check_state_changed() -> bool:
+            if bool(p.in_promo_pick) != before_promo:
+                return True
+            if expects_shop_and_bench:
+                return p.shop_cards != before_shop_cards and (
+                    p.bench_units != before_bench or p.bench_entity_ids != before_bench_eids
+                )
+            if expects_shop_change:
+                return p.shop_cards != before_shop_cards
+            return (
+                p.board_units != before_board
+                or p.bench_units != before_bench
+                or p.equip_bag != before_equip_bag
+                or p.board_entity_ids != before_board_eids
+                or p.bench_entity_ids != before_bench_eids
+            )
+
+        if cmd_confirmed:
+            cmd_confirmed_at = time.monotonic()
+            state_changed = _check_state_changed()
+
+        while True:
+            if cmd_confirmed and (state_changed or time.monotonic() - (cmd_confirmed_at or 0.0) >= 0.35):
+                break
+            if stop_event is not None and stop_event.is_set():
+                self.trace.degraded_reason = "manual_paused"
+                return "paused", ""
+            if self._check_source_unreadable() is not None:
+                return "degrade", ""
+            events = self.source.poll_events(timeout=0.0)
+            for ev in events:
+                if ev.seq <= max(prev_seq, p.last_seq):
+                    continue
+                if (ev.payload or {}).get("restored_from_cache"):
+                    p.last_seq = ev.seq
+                    continue
+                self._consume_events([ev])
+            if (p.match_epoch != before.epoch or p.my_seat != before.seat
+                    or p.round_num != before.round_num or p.is_battle or p.is_ready or p.is_spectating):
+                return "phase_changed", ""
+            if not cmd_confirmed and before.confirmed(p):
+                cmd_confirmed = True
+                cmd_confirmed_at = time.monotonic()
+            if cmd_confirmed:
+                state_changed = _check_state_changed()
+                if state_changed:
+                    break
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            wait_end = min(deadline, (cmd_confirmed_at + 0.35) if cmd_confirmed_at is not None else deadline)
+            step_sleep = min(float(self.poll_interval_sec), max(0.01, wait_end - now))
+            if stop_event is not None:
+                if stop_event.wait(step_sleep):
+                    self.trace.degraded_reason = "manual_paused"
+                    return "paused", ""
+            else:
+                time.sleep(step_sleep)
+
+        if not cmd_confirmed:
+            if on_status:
+                action_desc = f"滑动至「{target_desc}」" if target is not None else "点击施放"
+                on_status(
+                    f"[抓包主动指令] R{before.round_num} {spec.commander}「{spec.display_name}」"
+                    f"{action_desc}未收到消耗回执，转入画面复核"
+                )
+            return "degrade", ""
+
+        tracker.record_success(token, st.round_num)
+        if target is not None and "tile" in target:
+            tile_xy = tuple(target["tile"])
+            tracker.acted_tiles += (tile_xy,)
+            if sid == "band_treasure":
+                tracker.treasures += (tile_xy,)
+        if self.brain is not None:
+            if spec.interaction == "click" and sid in ("band_yan", "band_support", "band_high"):
+                if hasattr(self.brain, "record"):
+                    self.brain.record("refresh")
+            elif target is not None and sid in REPLACES_SALE and "uid" in target:
+                if hasattr(self.brain, "record"):
+                    self.brain.record("sell" if sid == "band_sell" else "strategy_skill", uid=target["uid"])
+            elif model_native and (p.strategy_command_left is None or p.strategy_command_left <= 0):
+                self.brain._strategy_skill_blocked_round = st.round_num
+        self.trace.actions_executed += 1
+
+        if spec.interaction == "click":
+            label = f"主动指令·{spec.commander}「{spec.display_name}」"
+            reason = f" · {click_dec.reason}" if click_dec and click_dec.reason else ""
+            if on_status:
+                on_status(
+                    f"[抓包主动指令] R{before.round_num} {spec.commander}「{spec.display_name}」"
+                    f"点击已确认消耗{reason}（保持抓包快速通道）"
+                )
+            return "ok", label
+
+        new_name = ""
+        if target is not None and sid in REPLACES_SALE:
+            if "slot" in target:
+                slot = int(target["slot"])
+                cur = p.bench_units.get(slot)
+                if isinstance(cur, dict) and (
+                    cur.get("name") != target_name or p.bench_entity_ids.get(slot) != before_bench_eids.get(slot)
+                ):
+                    new_name = str(cur.get("name") or "")
+            elif "cell" in target:
+                for s_idx, cur in p.bench_units.items():
+                    if not isinstance(cur, dict):
+                        continue
+                    if s_idx not in before_bench or p.bench_entity_ids.get(s_idx) != before_bench_eids.get(s_idx):
+                        new_name = str(cur.get("name") or "")
+                        break
+        arrow = f"→「{new_name}」" if new_name else ""
+        label = f"主动指令·{spec.commander}「{spec.display_name}」→「{target_desc}」{arrow}"
+        if on_status:
+            on_status(
+                f"[抓包主动指令] R{before.round_num} {spec.commander}「{spec.display_name}」"
+                f"滑动至「{target_desc}」{arrow}，已确认消耗（保持抓包快速通道）"
+            )
+        return "ok", label
 
     def _execute_alphaark_choice(
         self,
@@ -9854,6 +10224,44 @@ class PacketFastController:
                     self._guard_wait("多个装备列，首选不是可核实的干员购买", on_status)
                     return self._waiting_result(actions_log)
                 if review_command and self._needs_command_review(st, c_kind, seat, choice, decision_blocks, control=mc):
+                    skill_status, skill_label = self._try_packet_commander_skill(
+                        st, c_kind, seat, choice, decision_blocks,
+                        control=mc, dry_run=dry_run, on_status=on_status, stop_event=stop_event,
+                    )
+                    if skill_status == "ok":
+                        layout_result = None
+                        last_failed_sig = None
+                        consecutive_logical_no_ack = 0
+                        refresh_rechecked = price_retried = False
+                        actions_log.append(skill_label)
+                        st = self.project_to_controller(
+                            phase="抓包主动指令同步", save_snapshot=True, refresh_advisor=True,
+                        )
+                        if st.in_promo_pick and round_entry_settle_sec > 0.0:
+                            promo_end = time.monotonic() + (1.3 if not was_in_promo else 0.85)
+                            while time.monotonic() < promo_end:
+                                if stop_event is not None and stop_event.is_set():
+                                    break
+                                ev_p = self.source.poll_events(timeout=0.0)
+                                if ev_p:
+                                    self._consume_events(ev_p)
+                                time.sleep(min(self.poll_interval_sec, max(0.01, promo_end - time.monotonic())))
+                            st = self.project_to_controller(
+                                phase="抓包主动指令三连同步", save_snapshot=True, refresh_advisor=True,
+                            )
+                        aa_blocked.clear()
+                        continue
+                    if skill_status == "retry":
+                        st = self.project_to_controller(
+                            phase="抓包主动指令重同步", save_snapshot=True, refresh_advisor=False,
+                        )
+                        continue
+                    if skill_status == "phase_changed":
+                        return {"ok": True, "actions": actions_log, "ready_clicked": False,
+                                "degraded_reason": "phase_changed"}
+                    if skill_status == "paused":
+                        observe_aborted = True
+                        break
                     # The OCR turn re-reads the shop, target and controls before
                     # any input. Never replay a packet choice across this handoff.
                     return {"ok": True, "degraded": True, "degraded_reason": "commander_review",
