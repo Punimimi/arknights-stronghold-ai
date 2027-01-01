@@ -1707,9 +1707,20 @@ class PendingReceipt:
                                     or self.board_entity_ids != state.board_entity_ids):
             return False
         if self.kind == "deploy_summon":
-            if not state.roster_known:
+            if not state.roster_known or self.slot is None or self.target is None:
                 return False
-            return self._matches_summon(event, state)
+            source = state.bench_units.get(self.slot)
+            if not isinstance(source, dict) or (self.name and source.get("name") != self.name):
+                return False
+            if self.target in state.board_units or self.target in state.summon_board_cells:
+                return False
+            return (
+                self.board == state.board_units
+                and self.bench == state.bench_units
+                and self.summons == state.summon_board_cells
+                and self.board_entity_ids == state.board_entity_ids
+                and self.bench_entity_ids == state.bench_entity_ids
+            )
         if self.kind == "layout":
             if self.origin is not None or self.slot is not None:
                 source = self.board.get(self.origin) if self.origin is not None else self.bench.get(self.slot)
